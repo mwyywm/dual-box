@@ -510,3 +510,32 @@ test "Windows' own hover settings are kept to be put back, even after a crash" {
     let next = State.load(s.settings())
     assert next.hover && next.hover_used && next.hover_before.is_none()
 }
+test "the first start uses picture in picture with Alt on top" {
+    let small = Rect { x: 50, y: 50, w: 800, h: 600 }
+    let one: Vec<Game> = [Game { id: 1, rect: small }]
+    let both: Vec<Game> = [Game { id: 1, rect: small }, Game { id: 2, rect: small }]
+    let alt = Rect { x: 1614, y: 663, w: 827, h: 636 }
+    // Both games were open already.
+    let s = State { monitors: desk().monitors }
+    first_run(mut s)
+    refresh_games(mut s, both)
+    wait(mut s, ARRANGE_WAIT)
+    assert s.games[0].rect == BIG && s.games[1].rect == alt && s.games[1].top && !s.games[0].top
+    let back = State.load(s.settings())
+    assert back.last == [BIG, alt] && back.top[1]
+    // Opened one by one.
+    let t = State { monitors: desk().monitors }
+    first_run(mut t)
+    refresh_games(mut t, one)
+    wait(mut t, 100)
+    refresh_games(mut t, both)
+    wait(mut t, ARRANGE_WAIT)
+    assert t.games[0].rect == BIG && t.games[1].rect == alt
+    // A layout picked first wins.
+    let u = State { monitors: desk().monitors }
+    first_run(mut u)
+    refresh_games(mut u, both)
+    on(mut u, .Apply(.SideBySide))
+    wait(mut u, 300)
+    assert u.games[0].rect.w == 1280
+}

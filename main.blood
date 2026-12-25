@@ -432,7 +432,9 @@ pub fn main() -> u8 {
         let exe = std.sys.Env.var("DUALBOX_EXE") ?? "Wow.exe"
         // DUALBOX_DIR does the same for the settings folder.
         let dir = std.sys.Env.var("DUALBOX_DIR") ?? std.sys.Env.var("APPDATA") ?? "."
-        let s = State.load(std.sys.Fs.read_text("$dir\\dualbox.txt") ?? "")
+        let saved = std.sys.Fs.read_text("$dir\\dualbox.txt") ?? ""
+        let s = State.load(saved)
+        if saved == "" { first_run(mut s) }
         load_layouts(mut s, std.sys.Fs.read_text("$dir\\dualbox-layouts.txt") ?? "")
         if s.game_path == "" {
             let b: [u8; 2048] = [0; 2048]

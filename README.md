@@ -14,7 +14,8 @@ yourself.
 - **Map:** drag a box to move its window, or its corner to resize. Right-click it for more.
 - **Swap** Main and Alt with a button or a key. Two more keys make client 1 or client 2 Main.
 - **Identify** shows each window's client number and whether it is Main or Alt.
-- **Arrange** both windows by itself when the second client opens.
+- **Arrange** both windows by itself when the second client opens. The first time, it uses picture in
+  picture with Alt always on top; after that, your last used layout.
 - **Sound:** set the volume of each client, or only play sound on Main.
 - **Always on top** for Main, Alt or both, and an option to hide title bars.
 - **Hover to focus:** focus a window by moving the mouse over it. This is a Windows setting, so it

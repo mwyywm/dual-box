@@ -316,9 +316,21 @@ pub fn toggle_full(mut s: State, slot: u64) {
     }
 }
 
-/// Moves both windows to their last used places, unless those are mostly off screen.
+/// Sets up a player who has no settings yet: picture in picture, which needs Alt on top to be
+/// seen. Games that are already open are arranged too.
+pub fn first_run(mut s: State) {
+    s.top[1] = true
+    s.waiting = true
+}
+
+/// Moves both windows to their last used places, unless those are mostly off screen. Until there
+/// are any, that is picture in picture.
 fn arrange(mut s: State) {
     s.arrange_tries -= 1
+    if s.last.is_empty() && s.games.len() == 2 {
+        s.last = s.layout(.PictureInPicture)
+        s.actions.push(.Save)
+    }
     if s.games.len() != 2 || s.last.len() != 2 { s.arrange_tries = 0; return }
     for r in s.last {
         let seen: i64 = 0
