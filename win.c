@@ -353,11 +353,66 @@ static int g_pressed_count;
 static POINT g_click;
 static int64_t g_key[2]; // MOD_* flags, virtual key
 
+// The icon near the clock. Clicking it opens the window; right-clicking offers Open and Exit.
+
+#define ICON_ID 1 // added by build.ps1
+#define TRAY_ID 1
+#define TRAY_MSG (WM_APP + 0x500)
+#define CMD_OPEN 0x9001
+#define CMD_EXIT 0x9002
+
+static UINT g_taskbar_created; // sent when Explorer restarts and has forgotten the icon
+
+static HICON app_icon(HWND h, int metric) {
+    int size = GetSystemMetricsForDpi(metric, GetDpiForWindow(h));
+    HICON icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(ICON_ID), IMAGE_ICON, size, size, LR_SHARED);
+    return icon ? icon : LoadIconW(NULL, IDI_APPLICATION);
+}
+
+static void tray_add(HWND h) {
+    NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = h, .uID = TRAY_ID, .uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
+                          .uCallbackMessage = TRAY_MSG, .hIcon = app_icon(h, SM_CXSMICON), .szTip = L"Dual Box" };
+    Shell_NotifyIconW(NIM_ADD, &n);
+}
+
+static void tray_remove(HWND h) {
+    NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = h, .uID = TRAY_ID };
+    Shell_NotifyIconW(NIM_DELETE, &n);
+}
+
+static void tray_menu(HWND h) {
+    POINT at;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    GetCursorPos(&at);
+    AppendMenuW(menu, MF_STRING, CMD_OPEN, L"Open Dual Box");
+    AppendMenuW(menu, MF_STRING, CMD_EXIT, L"Exit");
+    SetMenuDefaultItem(menu, CMD_OPEN, FALSE);
+    SetForegroundWindow(h); // without this the menu stays open when you click elsewhere
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, 0, h, NULL);
+    PostMessageW(h, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+static void open_self(HWND h) {
+    if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+    SetForegroundWindow(h);
+}
+
 static bool held(int vk) { return GetKeyState(vk) < 0; }
 
 static LRESULT CALLBACK on_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     (void)data;
+    if (msg == g_taskbar_created && msg) tray_add(h);
     switch (msg) {
+        case TRAY_MSG:
+            if (LOWORD(lp) == WM_LBUTTONUP) open_self(h);
+            if (LOWORD(lp) == WM_RBUTTONUP) tray_menu(h);
+            return 0;
+        case WM_COMMAND:
+            if (LOWORD(wp) == CMD_OPEN) { open_self(h); return 0; }
+            if (LOWORD(wp) == CMD_EXIT) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
+            break;
         case WM_RBUTTONUP:
             g_click = (POINT){ (short)LOWORD(lp), (short)HIWORD(lp) };
             g_clicked = true;
@@ -377,6 +432,7 @@ static LRESULT CALLBACK on_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
             if (g_capturing) return 0;
             break;
         case WM_NCDESTROY:
+            tray_remove(h);
             RemoveWindowSubclass(h, on_message, id);
             break;
     }
@@ -395,7 +451,13 @@ static BOOL CALLBACK find_self(HWND h, LPARAM lp) {
 static HWND self(void) {
     if (!g_self) {
         EnumThreadWindows(GetCurrentThreadId(), find_self, (LPARAM)&g_self);
-        if (g_self) SetWindowSubclass(g_self, on_message, 1, 0);
+        if (g_self) {
+            SetWindowSubclass(g_self, on_message, 1, 0);
+            SendMessageW(g_self, WM_SETICON, ICON_BIG, (LPARAM)app_icon(g_self, SM_CXICON));
+            SendMessageW(g_self, WM_SETICON, ICON_SMALL, (LPARAM)app_icon(g_self, SM_CXSMICON));
+            g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+            tray_add(g_self);
+        }
     }
     return g_self;
 }

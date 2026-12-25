@@ -1,4 +1,4 @@
-# Dual Box
+# <img src="icon.png" alt="" width="32"> Dual Box
 
 A small Windows app that arranges two World of Warcraft windows for manual dualboxing.
 
@@ -42,6 +42,9 @@ You need 64-bit Windows 10 or 11 and two WoW game accounts, each with its own ga
 3. Pick a layout, or drag the windows where you want them.
 4. To keep a layout, type a name and click **Save current layout**.
 
+While Dual Box is open, its red icon sits near the clock. Click it to bring the window back, or
+right-click it to exit.
+
 The cogwheel opens the settings. If Dual Box can't find WoW, choose `Wow.exe` there. Other monitors
 are off until you switch them on there too.
 
@@ -61,7 +64,7 @@ Build Tools with the Windows SDK.
 
 ```
 blood test
-blood build -o dualbox.exe
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 Before you build, close Dual Box and any WoW client you launched from it. Until then Windows won't let
