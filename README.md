@@ -42,8 +42,8 @@ You need 64-bit Windows 10 or 11 and two WoW game accounts, each with its own ga
 3. Pick a layout, or drag the windows where you want them.
 4. To keep a layout, type a name and click **Save current layout**.
 
-While Dual Box is open, its red icon sits near the clock. Click it to bring the window back, or
-right-click it to exit.
+While Dual Box is open, its red icon sits near the clock. Click it to bring the window back.
+Right-click it to make client 1 or 2 Main, pick a layout, or exit.
 
 The cogwheel opens the settings. If Dual Box can't find WoW, choose `Wow.exe` there. Other monitors
 are off until you switch them on there too.

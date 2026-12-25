@@ -582,6 +582,47 @@ pub fn key_captured(mut s: State, k: Key) {
 /// Whether "Launch WoW" has something to do and isn't already busy.
 pub fn State.can_launch(s: State) -> bool { s.games.len() < 2 && s.launch_wait == 0 && s.game_path != "" }
 
+/// A line in the tray menu; `msg` is what clicking it does, and a separator has none.
+pub struct TrayItem { pub label: str, pub msg: Option<Msg>, pub enabled: bool, pub checked: bool }
+
+pub fn State.tray_items(s: State) -> Vec<TrayItem> {
+    let any = !s.games.is_empty()
+    let out: Vec<TrayItem> = []
+    for c in 1..3i64 {
+        let main = any && s.games[0].client == c
+        out.push(TrayItem { label: "Make client $c Main", msg: .Some(.MakeMain(c)), enabled: s.games.len() == 2, checked: main })
+    }
+    out.push(TrayItem { label: "", msg: .None, enabled: false, checked: false })
+    out.push(TrayItem { label: "Picture in picture", msg: .Some(.Apply(.PictureInPicture)), enabled: any, checked: false })
+    out.push(TrayItem { label: "Side by side", msg: .Some(.Apply(.SideBySide)), enabled: any, checked: false })
+    out.push(TrayItem { label: "One per monitor", msg: .Some(.Apply(.PerMonitor)), enabled: any && s.active().len() > 1, checked: false })
+    out.push(TrayItem { label: "Last used", msg: .Some(.Apply(.LastUsed)), enabled: any && !s.last.is_empty(), checked: false })
+    for i in 0..s.saved.len() {
+        out.push(TrayItem { label: s.saved[i].name.clone(), msg: .Some(.Apply(.Saved(i))), enabled: any, checked: false })
+    }
+    out
+}
+
+/// The tray menu as text for `win.c`, one item per line: "-" for a separator, otherwise "x" when
+/// disabled, "o" when enabled or "v" when ticked, then the label.
+pub fn State.tray_text(s: State) -> str {
+    let out = ""
+    for t in s.tray_items() {
+        if t.msg.is_none() { out.push("-\n"); continue }
+        out.push(if !t.enabled { "x" } else if t.checked { "v" } else { "o" })
+        out.push(t.label)
+        out.push("\n")
+    }
+    out
+}
+
+/// Carries out the tray menu item on a line, counted from 1.
+pub fn tray_chosen(mut s: State, line: u64) {
+    let items = s.tray_items()
+    if line == 0 || line > items.len() || !items[line - 1].enabled { return }
+    if items[line - 1].msg is .Some(m) { on(mut s, m) }
+}
+
 fn launch_next(mut s: State) {
     if s.launch_left == 0 { return }
     s.launch_left -= 1

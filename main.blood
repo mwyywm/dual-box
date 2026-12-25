@@ -21,6 +21,8 @@ pub extern service Win {
     fn captured_key(mut out: [i64]) -> i32 = "dualbox_captured_key"
     fn set_hotkey(key: i64, mods: i64, vk: i64) -> i32 = "dualbox_set_hotkey"
     fn key_pressed() -> i32 = "dualbox_key_pressed"
+    fn set_tray(text: [u8]) = "dualbox_set_tray"
+    fn tray_chosen() -> i32 = "dualbox_tray_chosen"
     fn key_name(vk: i64, mut out: [u8]) -> i32 = "dualbox_key_name"
 }
 
@@ -391,6 +393,9 @@ fn tick(mut s: State, exe: str) needs { Win } {
         on(mut s, if pressed == 1 { .Swap } else { .MakeMain(pressed.to_i64() - 1) })
         pressed = Win.key_pressed()
     }
+    let line = Win.tray_chosen()
+    if line > 0 { tray_chosen(mut s, line.to_u64()) }
+    Win.set_tray(s.tray_text())
 }
 
 /// Runs one message: reads the desktop on a tick, updates the state, then carries out its actions.

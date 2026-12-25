@@ -353,7 +353,7 @@ static int g_pressed_count;
 static POINT g_click;
 static int64_t g_key[2]; // MOD_* flags, virtual key
 
-// The icon near the clock. Clicking it opens the window; right-clicking offers Open and Exit.
+// The icon near the clock. Clicking it opens the window; right-clicking opens its menu.
 
 #define ICON_ID 1 // added by build.ps1
 #define TRAY_ID 1
@@ -380,14 +380,62 @@ static void tray_remove(HWND h) {
     Shell_NotifyIconW(NIM_DELETE, &n);
 }
 
-static void tray_menu(HWND h) {
-    POINT at;
+#define CMD_ITEM 0x9100 // plus the item's line, counted from 1
+#define MAX_ITEMS 200
+
+static char g_tray[16384]; // the items between Open and Exit; see State.tray_text
+static size_t g_tray_len;
+static int32_t g_chosen;
+
+void dualbox_set_tray(const uint8_t *text, size_t len) {
+    if (len > sizeof g_tray) len = 0;
+    if (len) memcpy(g_tray, text, len);
+    g_tray_len = len;
+}
+
+// The line clicked in the tray menu, once, or 0.
+int32_t dualbox_tray_chosen(void) {
+    int32_t line = g_chosen;
+    g_chosen = 0;
+    return line;
+}
+
+static HMENU build_menu(void) {
     HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    GetCursorPos(&at);
+    if (!menu) return NULL;
     AppendMenuW(menu, MF_STRING, CMD_OPEN, L"Open Dual Box");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    const char *at = g_tray, *end = g_tray + g_tray_len;
+    for (int line = 1; at < end && line <= MAX_ITEMS; line++) {
+        const char *stop = memchr(at, '\n', (size_t)(end - at));
+        if (!stop) stop = end;
+        if (*at == '-') {
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        } else if (stop > at) {
+            wchar_t raw[128], label[256];
+            int n = MultiByteToWideChar(CP_UTF8, 0, at + 1, (int)(stop - at - 1), raw, 128), m = 0;
+            for (int i = 0; i < n; i++) {
+                if (raw[i] == L'&') label[m++] = L'&'; // a single & would underline the next letter
+                label[m++] = raw[i];
+            }
+            if (m > 255) m = 255;
+            label[m] = 0;
+            UINT flags = MF_STRING | (*at == 'x' ? MF_GRAYED : 0) | (*at == 'v' ? MF_CHECKED : 0);
+            AppendMenuW(menu, flags, (UINT_PTR)(CMD_ITEM + line), n > 0 ? label : L"(layout)");
+        }
+        at = stop + 1;
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, CMD_EXIT, L"Exit");
     SetMenuDefaultItem(menu, CMD_OPEN, FALSE);
+    return menu;
+}
+
+static void tray_menu(HWND h) {
+    POINT at;
+    HMENU menu = build_menu();
+    if (!menu) return;
+    GetCursorPos(&at);
     SetForegroundWindow(h); // without this the menu stays open when you click elsewhere
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, 0, h, NULL);
     PostMessageW(h, WM_NULL, 0, 0);
@@ -411,6 +459,7 @@ static LRESULT CALLBACK on_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
             return 0;
         case WM_COMMAND:
             if (LOWORD(wp) == CMD_OPEN) { open_self(h); return 0; }
+            if (LOWORD(wp) > CMD_ITEM && LOWORD(wp) <= CMD_ITEM + MAX_ITEMS) { g_chosen = LOWORD(wp) - CMD_ITEM; return 0; }
             if (LOWORD(wp) == CMD_EXIT) { PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
             break;
         case WM_RBUTTONUP:

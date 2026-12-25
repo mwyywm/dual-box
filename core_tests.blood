@@ -539,3 +539,23 @@ test "the first start uses picture in picture with Alt on top" {
     wait(mut u, 300)
     assert u.games[0].rect.w == 1280
 }
+test "the tray menu picks Main and layouts" {
+    let s = desk()
+    s.games[0].client = 1
+    s.games[1].client = 2
+    s.saved.push(SavedLayout { name: "Raid & chat", main: SIDE, alt: BIG })
+    assert s.tray_text() == "vMake client 1 Main\noMake client 2 Main\n-\noPicture in picture\noSide by side\nxOne per monitor\nxLast used\noRaid & chat\n"
+    tray_chosen(mut s, 2)
+    assert s.games[0].client == 2 && s.tray_text().starts_with("oMake client 1 Main\nvMake client 2 Main\n")
+    tray_chosen(mut s, 5)
+    assert s.games[0].rect.w == 1280
+    tray_chosen(mut s, 8)
+    assert s.games[0].rect == SIDE && s.games[1].rect == BIG
+    let n = s.actions.len()
+    for line in [0u64, 3, 6, 99] { tray_chosen(mut s, line) }
+    assert s.actions.len() == n
+    let none = State { monitors: desk().monitors }
+    assert none.tray_text().starts_with("x") && !none.tray_text().contains("\no")
+    for line in 0..9u64 { tray_chosen(mut none, line) }
+    assert none.actions.is_empty()
+}
