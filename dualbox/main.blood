@@ -179,6 +179,7 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         ui.kit.section_heading(mut v, "h2", "Windows", .Dark)
         ui.kit.switch(mut v, "top0", "Keep Main always on top", s.top[0], .ToggleTop(0), .Dark)
         ui.kit.switch(mut v, "top1", "Keep Alt always on top", s.top[1], .ToggleTop(1), .Dark)
+        ui.kit.switch(mut v, "arrange", "Arrange windows when both clients open", s.arrange, .ToggleArrange, .Dark)
         ui.kit.switch(mut v, "titles", "Hide title bars", s.hide_titles, .ToggleTitles, .Dark)
         for i in 0..s.monitors.len() {
             let m = s.monitors[i].full

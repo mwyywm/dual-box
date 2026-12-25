@@ -10,6 +10,10 @@ const HOVER_DEFAULT: i64 = 150
 /// Ticks between starting two games, and before the button can be used again.
 const LAUNCH_GAP: u64 = 60
 const LAUNCH_REST: u64 = 200
+/// Ticks to let a new game settle before arranging, and how often to try: a game that is still
+/// loading can ignore a move or put its window back.
+const ARRANGE_WAIT: u64 = 60
+const ARRANGE_TRIES: u64 = 3
 const SNAP_PT: f32 = 8.0
 const MIN_W: i64 = 400
 const MIN_H: i64 = 300
@@ -109,6 +113,14 @@ pub struct State {
     /// The saved layout waiting for a second click on its Delete button.
     pub deleting: Option<u64> = .None
     pub hide_titles: bool = false
+    /// Whether both windows go to their last used places once the second one opens.
+    pub arrange: bool = true
+    pub arrange_wait: u64 = 0
+    pub arrange_tries: u64 = 0
+    /// Dual Box has seen fewer than two games, so a second one is newly opened.
+    pub waiting: bool = false
+    /// The Alt window that was left when Main closed.
+    pub was_alt: Option<i64> = .None
     /// Whether Main and Alt stay above other windows.
     pub top: [bool; 2] = [false, false]
     pub menu: Option<Menu> = .None
@@ -173,6 +185,7 @@ pub enum Msg {
     ToggleHoverRaise
     HoverDelay(f32)
     ToggleTitles
+    ToggleArrange
     ToggleMonitor(u64)
     Dragged { slot: u64, grip: Grip, phase: Phase, dx: f32, dy: f32 }
 }
@@ -273,6 +286,27 @@ pub fn toggle_full(mut s: State, slot: u64) {
     }
 }
 
+/// Moves both windows to their last used places, unless those are mostly off screen.
+fn arrange(mut s: State) {
+    s.arrange_tries -= 1
+    if s.games.len() != 2 || s.last.len() != 2 { s.arrange_tries = 0; return }
+    for r in s.last {
+        let seen: i64 = 0
+        for m in s.monitors { let o = r.overlap(m.full); seen += o.w * o.h }
+        if seen * 2 < r.w * r.h { s.arrange_tries = 0; return }
+    }
+    let moved = false
+    for i in 0..2u64 {
+        if s.games[i].rect != s.last[i] && !s.games[i].minimized {
+            let r = s.last[i]
+            place(mut s, i, r)
+            moved = true
+        }
+    }
+    if !moved { s.arrange_tries = 0 }
+    if s.arrange_tries > 0 { s.arrange_wait = ARRANGE_WAIT }
+}
+
 /// Takes a fresh list of windows, keeping Main and Alt as they were.
 pub fn refresh_games(mut s: State, seen: Vec<Game>) {
     if s.drag.is_some() { return }
@@ -282,6 +316,7 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
             if g.id == old.id { next.push(Game { before_full: old.before_full, ..g.clone() }) }
         }
     }
+    if s.games.len() == 2 && next.len() == 1 && next[0].id == s.games[1].id { s.was_alt = .Some(next[0].id) }
     for g in seen {
         let known = false
         for n in next { if n.id == g.id { known = true } }
@@ -290,6 +325,13 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
             next.push(g.clone())
         }
     }
+    if next.len() == 2 {
+        // A restarted Main gets its own place back instead of pushing Alt into it.
+        if s.arrange && s.was_alt == .Some(next[0].id) { next.reverse() }
+        s.was_alt = .None
+        if s.arrange && s.waiting { s.arrange_wait = ARRANGE_WAIT; s.arrange_tries = ARRANGE_TRIES }
+    }
+    s.waiting = next.len() < 2
     let changed = next.len() != s.games.len()
     for i in 0..std.num.min(next.len(), s.games.len()) { if next[i].id != s.games[i].id { changed = true } }
     s.found = seen.len()
@@ -553,6 +595,8 @@ pub fn on(mut s: State, msg: Msg) {
     let deleting = s.deleting
     let menu = s.menu
     if !(msg is .Tick) { s.deleting = .None; s.menu = .None }
+    // Moving a window by hand in Dual Box wins over arranging.
+    if msg is .Apply(_) || msg is .Swap || msg is .Choose(_) || msg is .Dragged { .. } { s.arrange_tries = 0 }
     match msg {
         .Tick => {
             if s.hover_wait > 0 {
@@ -562,6 +606,10 @@ pub fn on(mut s: State, msg: Msg) {
             if s.launch_wait > 0 {
                 s.launch_wait -= 1
                 if s.launch_wait == 0 && s.launch_left > 0 { launch_next(mut s) }
+            }
+            if s.arrange_tries > 0 {
+                if s.arrange_wait > 0 { s.arrange_wait -= 1 }
+                if s.arrange_wait == 0 { arrange(mut s) }
             }
             if s.save_wait > 0 {
                 s.save_wait -= 1
@@ -640,6 +688,11 @@ pub fn on(mut s: State, msg: Msg) {
             }
             s.actions.push(.Save)
         }
+        .ToggleArrange => {
+            s.arrange = !s.arrange
+            s.arrange_tries = 0
+            s.actions.push(.Save)
+        }
         .ToggleMonitor(i) => if i < s.monitors.len() {
             let full = s.monitors[i].full
             if s.extra.contains(full) { s.extra.retain({ r => r != full }) } else { s.extra.push(full) }
@@ -675,6 +728,7 @@ fn rect_line(name: str, r: Rect) -> str { "$name ${r.x} ${r.y} ${r.w} ${r.h}\n" 
 
 pub fn State.settings(s: State) -> str {
     let out = if s.hide_titles { "hide_titles\n" } else { "" }
+    if !s.arrange { out.push("no_arrange\n") }
     if s.top[0] { out.push("top_main\n") }
     if s.top[1] { out.push("top_alt\n") }
     if s.hotkey is .Some(k) { out.push("swap_key ${k.mods} ${k.vk}\n") }
@@ -693,6 +747,7 @@ pub fn State.load(text: str) -> State {
     for line in text.lines() {
         let p = line.trim().split(" ")
         if p[0] == "hide_titles" { s.hide_titles = true }
+        if p[0] == "no_arrange" { s.arrange = false }
         if p[0] == "top_main" { s.top[0] = true }
         if p[0] == "top_alt" { s.top[1] = true }
         if p[0] == "hover_delay" && p.len() == 2 {

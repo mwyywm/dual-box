@@ -185,7 +185,7 @@ test "refreshing keeps Main and Alt in place and hides new title bars" {
     assert s.games.len() == 1
     s.hide_titles = true
     refresh_games(mut s, [Game { id: 9, rect: SIDE }, Game { id: 1, rect: BIG }])
-    assert s.games[1].id == 9 && s.actions.len() == 1
+    assert s.games[0].id == 9 && s.games[1].id == 1 && s.actions.len() == 1
 }
 
 test "hiding titles restyles and refits both windows" {
@@ -377,4 +377,72 @@ test "three monitors, one of them left of the primary" {
     assert s.games[1].rect.overlap(BIG) == s.games[1].rect
     let back = State.load(s.settings())
     assert back.extra == s.extra
+}
+priv fn wait(mut s: State, ticks: u64) { for _ in 0..ticks { on(mut s, .Tick) } }
+
+test "both windows go to their last used places once the second one opens" {
+    let s = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    let small = Rect { x: 50, y: 50, w: 800, h: 600 }
+    refresh_games(mut s, [Game { id: 1, rect: small }])
+    wait(mut s, 100)
+    assert s.actions.is_empty()
+    refresh_games(mut s, [Game { id: 1, rect: small }, Game { id: 2, rect: small }])
+    wait(mut s, ARRANGE_WAIT - 1)
+    assert s.actions.is_empty()
+    on(mut s, .Tick)
+    assert s.actions.len() == 2 && s.games[0].rect == BIG && s.games[1].rect == SIDE
+    // The game puts one window back while loading: it is moved again.
+    refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: small }])
+    wait(mut s, ARRANGE_WAIT)
+    assert s.actions.len() == 3 && s.games[1].rect == SIDE
+    wait(mut s, ARRANGE_WAIT)
+    // From here on the windows are left alone.
+    refresh_games(mut s, [Game { id: 1, rect: small }, Game { id: 2, rect: small }])
+    wait(mut s, 500)
+    assert s.actions.len() == 3
+}
+
+test "arranging is skipped when it isn't wanted" {
+    let small = Rect { x: 50, y: 50, w: 800, h: 600 }
+    let one: Vec<Game> = [Game { id: 1, rect: small }]
+    let both: Vec<Game> = [Game { id: 1, rect: small }, Game { id: 2, rect: small }]
+    // Both were open before Dual Box.
+    let a = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    refresh_games(mut a, both)
+    wait(mut a, 300)
+    assert a.actions.is_empty()
+    // Switched off, and that is remembered.
+    let b = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    on(mut b, .ToggleArrange)
+    assert !State.load(b.settings()).arrange && State.load("").arrange
+    b.actions.clear()
+    refresh_games(mut b, one)
+    refresh_games(mut b, both)
+    wait(mut b, 300)
+    assert b.actions.is_empty()
+    // The monitor Alt was on is gone.
+    let c = State { monitors: [Monitor { full: BIG, work: BIG, primary: true }], last: [BIG, SIDE] }
+    refresh_games(mut c, one)
+    refresh_games(mut c, both)
+    wait(mut c, 300)
+    assert c.actions.is_empty()
+    // The player picked a layout first.
+    let d = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    refresh_games(mut d, one)
+    refresh_games(mut d, both)
+    on(mut d, .Apply(.SideBySide))
+    let n = d.actions.len()
+    wait(mut d, 300)
+    assert d.actions.len() == n
+}
+
+test "a restarted Main gets its own place back" {
+    let s = desk()
+    s.last = [BIG, SIDE]
+    refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: SIDE }])
+    refresh_games(mut s, [Game { id: 2, rect: SIDE }])
+    refresh_games(mut s, [Game { id: 2, rect: SIDE }, Game { id: 3, rect: Rect { x: 9, y: 9, w: 800, h: 600 } }])
+    assert s.games[0].id == 3 && s.games[1].id == 2
+    wait(mut s, ARRANGE_WAIT)
+    assert s.actions.len() == 1 && s.games[0].rect == BIG
 }
