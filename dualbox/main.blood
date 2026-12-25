@@ -112,6 +112,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
         button(mut v, "each", "One per monitor", any && s.active().len() > 1, .Apply(.PerMonitor))
         button(mut v, "last", "Last used", any && !s.last.is_empty(), .Apply(.LastUsed))
     }
+    ui.kit.switch(mut v, "titles", "Hide title bars", s.hide_titles, .ToggleTitles, .Dark)
     v.row("save", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let input = v.style(ui.Style {
             bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
@@ -187,7 +188,6 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         ui.kit.switch(mut v, "top0", "Keep Main always on top", s.top[0], .ToggleTop(0), .Dark)
         ui.kit.switch(mut v, "top1", "Keep Alt always on top", s.top[1], .ToggleTop(1), .Dark)
         ui.kit.switch(mut v, "arrange", "Arrange windows when both clients open", s.arrange, .ToggleArrange, .Dark)
-        ui.kit.switch(mut v, "titles", "Hide title bars", s.hide_titles, .ToggleTitles, .Dark)
         for i in 0..s.monitors.len() {
             let m = s.monitors[i].full
             if !s.monitors[i].primary {
@@ -205,8 +205,8 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         let warn = v.style(ui.Style { bg: .Some(amber.with_alpha(0.12)), border: .Some(amber), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(10.0) })
         v.col("hovernote", ui.Box { w: .Fill, gap: 4.0, style: warn }) { mut v =>
             v.text("what", "This changes your Windows settings, not just Dual Box.", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
-            v.text("reach", "It affects every program on this PC and stays on after you close Dual Box.", ui.StyleId.none())
-            v.text("undo", "To undo it, turn the switches off here.", ui.StyleId.none())
+            v.text("reach", "While Dual Box is open, it affects every program on this PC.", ui.StyleId.none())
+            v.text("undo", "When you close Dual Box, your old Windows settings are put back.", ui.StyleId.none())
         }
         ui.kit.switch(mut v, "hover", "Focus a window when the mouse is over it", s.hover, .ToggleHover, .Dark)
         ui.kit.switch(mut v, "raise", "Also raise it above other windows", s.hover_raise, .ToggleHoverRaise, .Dark)
@@ -316,9 +316,30 @@ fn read_games(exe: str) -> Vec<Game> needs { Win } {
     out
 }
 
-fn read_hover(mut s: State) needs { Win } {
+fn windows_hover() -> Option<Hover> needs { Win } {
     let b: [i64; 3] = [0; 3]
-    if Win.hover(mut b) == 1 { hover_read(mut s, b[0] != 0, b[1] != 0, b[2]) }
+    if Win.hover(mut b) == 1 { .Some(Hover { on: b[0] != 0, raise: b[1] != 0, ms: b[2] }) } else { .None }
+}
+
+fn write_hover(h: Hover) -> bool needs { Win } {
+    Win.set_hover(if h.on { 1 } else { 0 }, if h.raise { 1 } else { 0 }, h.ms) != 0
+}
+
+fn read_hover(mut s: State) needs { Win } {
+    if windows_hover() is .Some(h) { hover_read(mut s, h.on, h.raise, h.ms) }
+}
+
+/// Changes Windows' hover settings, once it is known what to put back later.
+fn set_hover(mut s: State) needs { Win } {
+    if windows_hover() is .Some(now) { hover_begin(mut s, now) }
+    if s.hover_before.is_none() || !write_hover(Hover { on: s.hover, raise: s.hover_raise, ms: s.hover_ms }) { s.blocked = true }
+}
+
+/// Puts Windows' hover settings back as Dual Box closes.
+fn restore_hover(mut s: State, dir: str) needs { Win, std.sys.Fs } {
+    if hover_end(mut s) is .Some(before) {
+        if write_hover(before) { write(mut s, "$dir\\dualbox.txt", s.settings()) }
+    }
 }
 
 /// Shows the volumes Windows has now, until Dual Box is asked to manage them.
@@ -383,7 +404,7 @@ fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
             .Place { id, rect } => if Win.place(id, rect.x, rect.y, rect.w, rect.h) == 0 { s.blocked = true }
             .Title { id, show } => if Win.set_title(id, if show { 1 } else { 0 }) == 0 { s.blocked = true }
             .Top { id, on } => if Win.set_top(id, if on { 1 } else { 0 }) == 0 { s.blocked = true }
-            .Hover => if Win.set_hover(if s.hover { 1 } else { 0 }, if s.hover_raise { 1 } else { 0 }, s.hover_ms) == 0 { s.blocked = true }
+            .Hover => set_hover(mut s)
             .CaptureKey => Win.capture_key()
             .SetKeys => for i in 0..3u64 { set_key(mut s, i) }
             .Sound => set_volumes(s)
@@ -418,6 +439,7 @@ pub fn main() -> u8 {
             if n > 0 { s.game_path = std.text.from_utf8_lossy(b[0..n]) }
         }
         s.actions.push(.SetKeys)
+        if s.hover_used { s.actions.push(.Hover); s.actions.push(.Save) }
         let sh = ui.Window.open(WIN_W, WIN_H, "Dual Box", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
@@ -432,6 +454,7 @@ pub fn main() -> u8 {
             if msg is .Tick { cmds.after(std.time.millis(TICK_MS), .Tick) }
             move cmds
         }
+        restore_hover(mut s, dir)
         0
     }
 }

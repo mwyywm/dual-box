@@ -335,10 +335,11 @@ int32_t dualbox_hover(int64_t *out, size_t cap) {
 }
 
 int32_t dualbox_set_hover(int32_t on, int32_t raise, int64_t ms) {
-    // These take the value itself in the pointer argument.
-    return SystemParametersInfoW(SPI_SETACTIVEWNDTRKTIMEOUT, 0, (PVOID)(intptr_t)ms, SPIF_UPDATEINIFILE) &&
-           SystemParametersInfoW(SPI_SETACTIVEWNDTRKZORDER, 0, (PVOID)(intptr_t)(raise != 0), SPIF_UPDATEINIFILE) &&
-           SystemParametersInfoW(SPI_SETACTIVEWINDOWTRACKING, 0, (PVOID)(intptr_t)(on != 0), SPIF_UPDATEINIFILE);
+    // These take the value itself in the pointer argument. Without SPIF_UPDATEINIFILE Windows forgets
+    // them at sign-out, so the player's own settings return even if Dual Box can't restore them.
+    return SystemParametersInfoW(SPI_SETACTIVEWNDTRKTIMEOUT, 0, (PVOID)(intptr_t)ms, 0) &&
+           SystemParametersInfoW(SPI_SETACTIVEWNDTRKZORDER, 0, (PVOID)(intptr_t)(raise != 0), 0) &&
+           SystemParametersInfoW(SPI_SETACTIVEWINDOWTRACKING, 0, (PVOID)(intptr_t)(on != 0), 0);
 }
 
 // ---- This tool's own window: right-clicks, choosing a key, and the keys that work in-game ----

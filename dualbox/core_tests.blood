@@ -489,3 +489,19 @@ test "each key is saved on its own, and one key can't do two things" {
     on(mut s, .ClearKey(1))
     assert s.keys[1].key.is_none() && s.keys[2].key == .Some(f10)
 }
+test "Windows' own hover settings are kept to be put back, even after a crash" {
+    let s = desk()
+    let own = Hover { on: false, raise: true, ms: 30 }
+    assert hover_end(mut s).is_none() && !s.settings().contains("hover")
+    on(mut s, .ToggleHover)
+    assert s.actions.len() == 2 && s.actions[0] is .Hover && s.actions[1] is .Save
+    hover_begin(mut s, own)
+    hover_begin(mut s, Hover { on: true, raise: false, ms: 150 })
+    let crashed = State.load(s.settings())
+    assert crashed.hover_used && crashed.hover && !crashed.hover_raise && crashed.hover_ms == 150
+    hover_begin(mut crashed, Hover { on: true, raise: false, ms: 150 })
+    assert hover_end(mut crashed) == .Some(own)
+    assert hover_end(mut s) == .Some(own)
+    let next = State.load(s.settings())
+    assert next.hover && next.hover_used && next.hover_before.is_none()
+}

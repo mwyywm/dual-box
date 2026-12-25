@@ -90,6 +90,10 @@ pub struct SavedLayout { pub name: str, pub main: Rect, pub alt: Rect }
 @derive(Copy, Eq)
 pub struct Key { pub mods: i64, pub vk: i64 }
 
+/// Windows' "activate a window by hovering over it" option.
+@derive(Copy, Eq)
+pub struct Hover { pub on: bool, pub raise: bool, pub ms: i64 }
+
 /// A key that works while you play.
 pub struct Hotkey {
     pub key: Option<Key> = .None
@@ -160,7 +164,7 @@ pub struct State {
     pub launch_wait: u64 = 0
     /// The one of `keys` waiting for a key press.
     pub capturing: Option<u64> = .None
-    /// Windows' own hover-to-focus option; read from Windows, never from our file.
+    /// Windows' own hover-to-focus option.
     pub hover: bool = false
     pub hover_raise: bool = false
     pub hover_ms: i64 = HOVER_DEFAULT
@@ -168,6 +172,11 @@ pub struct State {
     pub hover_choice: Option<i64> = .None
     /// Ticks left before a slider change is written, so a drag writes once.
     pub hover_wait: u64 = 0
+    /// The player has set hovering in Dual Box, so it is switched to that whenever Dual Box opens.
+    pub hover_used: bool = false
+    /// What Windows had before Dual Box changed it, put back on exit. It is saved too, in case
+    /// Dual Box is stopped before it can do that.
+    pub hover_before: Option<Hover> = .None
     pub drag: Option<Drag> = .None
     pub found: u64 = 0
     pub blocked: bool = false
@@ -575,6 +584,24 @@ pub fn key_result(mut s: State, i: u64, ok: bool) -> bool {
     s.key_before.is_some()
 }
 
+/// Call with Windows' settings just before changing them.
+pub fn hover_begin(mut s: State, now: Hover) {
+    if s.hover_before.is_none() { s.hover_before = .Some(now) }
+}
+
+/// The settings to put back when Dual Box closes, if it changed them.
+pub fn hover_end(mut s: State) -> Option<Hover> {
+    let before = s.hover_before
+    s.hover_before = .None
+    before
+}
+
+fn hover_changed(mut s: State) {
+    s.hover_used = true
+    s.actions.push(.Hover)
+    s.actions.push(.Save)
+}
+
 /// Takes in Windows' hover settings. While hovering is off, the delay shown is the one it will use.
 pub fn hover_read(mut s: State, on: bool, raise: bool, ms: i64) {
     s.hover = on
@@ -699,11 +726,12 @@ pub fn on(mut s: State, msg: Msg) {
             s.save_wait = 6
             s.actions.push(.Sound)
         }
-        .ToggleHover => { s.hover = !s.hover; s.actions.push(.Hover) }
-        .ToggleHoverRaise => { s.hover_raise = !s.hover_raise; s.actions.push(.Hover) }
+        .ToggleHover => { s.hover = !s.hover; hover_changed(mut s) }
+        .ToggleHoverRaise => { s.hover_raise = !s.hover_raise; hover_changed(mut s) }
         .HoverDelay(ms) => {
             s.hover_ms = ms.to_i64()
             s.hover_choice = .Some(s.hover_ms)
+            s.hover_used = true
             s.hover_wait = 6
             s.save_wait = 6
         }
@@ -751,6 +779,8 @@ pub fn on(mut s: State, msg: Msg) {
 
 // ---- Settings files ----
 
+fn flag(on: bool) -> i64 { if on { 1 } else { 0 } }
+
 fn rect_line(name: str, r: Rect) -> str { "$name ${r.x} ${r.y} ${r.w} ${r.h}\n" }
 
 pub fn State.settings(s: State) -> str {
@@ -760,6 +790,8 @@ pub fn State.settings(s: State) -> str {
     if s.top[1] { out.push("top_alt\n") }
     for i in 0..3u64 { if s.keys[i].key is .Some(k) { out.push("${KEY_SETTINGS[i]} ${k.mods} ${k.vk}\n") } }
     if s.hover_choice is .Some(ms) { out.push("hover_delay $ms\n") }
+    if s.hover_used { out.push("hover ${flag(s.hover)} ${flag(s.hover_raise)}\n") }
+    if s.hover_before is .Some(b) { out.push("hover_before ${flag(b.on)} ${flag(b.raise)} ${b.ms}\n") }
     if s.game_path != "" { out.push("game ${s.game_path}\n") }
     if s.sound { out.push("volume ${s.volume[0]} ${s.volume[1]}\n") }
     if s.mute_alt { out.push("mute_alt\n") }
@@ -779,6 +811,17 @@ pub fn State.load(text: str) -> State {
         if p[0] == "top_alt" { s.top[1] = true }
         if p[0] == "hover_delay" && p.len() == 2 {
             s.hover_choice = .Some(std.num.clamp(std.num.parse_i64(p[1]) ?? HOVER_DEFAULT, 0, 1000))
+            s.hover_ms = s.hover_choice ?? HOVER_DEFAULT
+        }
+        if p[0] == "hover" && p.len() == 3 {
+            s.hover_used = true
+            s.hover = p[1] == "1"
+            s.hover_raise = p[2] == "1"
+        }
+        if p[0] == "hover_before" && p.len() == 4 {
+            if (try std.num.parse_i64(p[3])).ok() is .Some(ms) {
+                s.hover_before = .Some(Hover { on: p[1] == "1", raise: p[2] == "1", ms })
+            }
         }
         if line.starts_with("game ") { s.game_path = line.replace("game ", "").trim() }
         if p[0] == "mute_alt" { s.mute_alt = true; s.sound = true }
