@@ -49,7 +49,7 @@ pub struct Game {
 }
 
 @derive(Copy, Eq)
-pub enum Layout { SideBySide, PerMonitor, LastUsed, Saved(u64) }
+pub enum Layout { PictureInPicture, SideBySide, PerMonitor, LastUsed, Saved(u64) }
 
 @derive(Copy, Eq)
 pub enum Grip { Move, Resize }
@@ -268,6 +268,12 @@ pub fn State.layout(s: State, l: Layout) -> Vec<Rect> {
     if on.is_empty() { return [] }
     let a = on[0].work
     match l {
+        // A small Alt over a full-screen Main, placed as on a 2560 x 1440 monitor.
+        .PictureInPicture => {
+            let f = on[0].full
+            let alt = Rect { x: f.x + f.w * 1614 / 2560, y: f.y + f.h * 663 / 1440, w: f.w * 827 / 2560, h: f.h * 636 / 1440 }
+            [f, alt]
+        }
         .SideBySide => {
             let half = a.w / 2
             [Rect { x: a.x, y: a.y, w: half, h: a.h }, Rect { x: a.x + half, y: a.y, w: a.w - half, h: a.h }]

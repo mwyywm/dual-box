@@ -108,6 +108,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     v.text("status", status(s), ui.StyleId.none())
     v.text("help", "Drag a box to move its window, or its corner to resize. Right-click it for more.", muted)
     v.row("layouts", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "pip", "Picture in picture", any, .Apply(.PictureInPicture))
         button(mut v, "side", "Side by side", any, .Apply(.SideBySide))
         button(mut v, "each", "One per monitor", any && s.active().len() > 1, .Apply(.PerMonitor))
         button(mut v, "last", "Last used", any && !s.last.is_empty(), .Apply(.LastUsed))

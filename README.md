@@ -9,7 +9,8 @@ yourself.
 ## What it does
 
 - **Launch** both WoW clients, or just the missing one.
-- **Layouts:** side by side, one per monitor, last used, or your own saved layouts.
+- **Layouts:** picture in picture (a small Alt over a full-screen Main), side by side, one per
+  monitor, last used, or your own saved layouts.
 - **Map:** drag a box to move its window, or its corner to resize. Right-click it for more.
 - **Swap** Main and Alt with a button or a key. Two more keys make client 1 or client 2 Main.
 - **Identify** shows each window's client number and whether it is Main or Alt.

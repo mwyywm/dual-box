@@ -13,6 +13,11 @@ priv fn desk() -> State {
 test "layouts fill the primary monitor by default" {
     let s = desk()
     assert s.active().len() == 1 && s.active()[0].full == BIG
+    let pip = s.layout(.PictureInPicture)
+    assert pip[0] == BIG && pip[1] == Rect { x: 1614, y: 663, w: 827, h: 636 }
+    let small = State { monitors: [Monitor { full: SIDE, work: SIDE, primary: true }] }
+    let fit = small.layout(.PictureInPicture)
+    assert fit[0] == SIDE && fit[1].w == 620 && fit[1].overlap(SIDE) == fit[1]
     let side = s.layout(.SideBySide)
     assert side[0] == Rect { x: 0, y: 0, w: 1280, h: 1440 } && side[1] == Rect { x: 1280, y: 0, w: 1280, h: 1440 }
     assert s.layout(.PerMonitor).is_empty()
