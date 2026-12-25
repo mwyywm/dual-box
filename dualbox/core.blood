@@ -36,9 +36,11 @@ pub fn Rect.overlap(a: Rect, b: Rect) -> Rect {
 
 pub struct Monitor { pub full: Rect, pub work: Rect, pub primary: bool }
 
-/// A game window. `before_full` is where it was before it was made full screen.
+/// A game window. `before_full` is where it was before it was made full screen. `client` is 1 or 2
+/// and stays with the window when Main and Alt swap; the client that started first is 1.
 pub struct Game {
     pub id: i64
+    pub client: i64 = 0
     pub rect: Rect
     pub titled: bool = true
     pub minimized: bool = false
@@ -65,10 +67,10 @@ pub enum Action {
     Top { id: i64, on: bool }
     /// Writes the hover settings to Windows.
     Hover
-    /// Starts listening for a new swap key.
+    /// Starts listening for a new key.
     CaptureKey
-    /// Registers `hotkey`, or clears it.
-    SetKey
+    /// Registers all of `keys` again.
+    SetKeys
     /// Starts the game once.
     Launch
     ChooseGame
@@ -88,6 +90,17 @@ pub struct SavedLayout { pub name: str, pub main: Rect, pub alt: Rect }
 @derive(Copy, Eq)
 pub struct Key { pub mods: i64, pub vk: i64 }
 
+/// A key that works while you play.
+pub struct Hotkey {
+    pub key: Option<Key> = .None
+    pub name: str = ""
+    /// Another program holds the saved key; it is tried again now and then.
+    pub blocked: bool = false
+}
+
+/// `keys[0]` swaps; `keys[1]` and `keys[2]` make that client Main.
+pub const KEY_LABELS: [str; 3] = ["Swap Main and Alt", "Make client 1 Main", "Make client 2 Main"]
+const KEY_SETTINGS: [str; 3] = ["swap_key", "main1_key", "main2_key"]
 const MOD_ALT: i64 = 1
 const MOD_CTRL: i64 = 2
 const MOD_SHIFT: i64 = 4
@@ -132,21 +145,21 @@ pub struct State {
     /// Ticks left before a volume change is saved, so a drag saves once.
     pub save_wait: u64 = 0
     pub settings_open: bool = false
-    pub hotkey: Option<Key> = .None
-    pub key_name: str = ""
+    pub keys: [Hotkey; 3] = [Hotkey {}, Hotkey {}, Hotkey {}]
+    /// What went wrong with the last key chosen, and which of `keys` it was for.
     pub key_note: str = ""
-    /// The key to go back to if Windows refuses a new one.
+    pub key_noted: u64 = 0
+    /// The one of `keys` just changed, and the key to go back to if Windows refuses the new one.
+    pub key_changing: Option<u64> = .None
     pub key_before: Option<Key> = .None
-    pub key_changing: bool = false
-    /// The saved key is held by another program; it is tried again now and then.
-    pub key_blocked: bool = false
     /// Full path of Wow.exe.
     pub game_path: str = ""
     pub launch_failed: bool = false
     /// Games still to start, and ticks until the next step.
     pub launch_left: u64 = 0
     pub launch_wait: u64 = 0
-    pub capturing: bool = false
+    /// The one of `keys` waiting for a key press.
+    pub capturing: Option<u64> = .None
     /// Windows' own hover-to-focus option; read from Windows, never from our file.
     pub hover: bool = false
     pub hover_raise: bool = false
@@ -170,6 +183,8 @@ pub enum Msg {
     SaveLayout
     DeleteLayout(u64)
     Swap
+    /// Makes client 1 or 2 Main, if it isn't already.
+    MakeMain(i64)
     Identify
     Launch
     ChooseGame
@@ -177,8 +192,8 @@ pub enum Msg {
     Choose(Pick)
     ShowSettings(bool)
     ToggleTop(u64)
-    CaptureKey
-    ClearKey
+    CaptureKey(u64)
+    ClearKey(u64)
     ToggleMuteAlt
     Volume { slot: u64, percent: f32 }
     ToggleHover
@@ -313,7 +328,7 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
     let next: Vec<Game> = []
     for old in s.games {
         for g in seen {
-            if g.id == old.id { next.push(Game { before_full: old.before_full, ..g.clone() }) }
+            if g.id == old.id { next.push(Game { client: old.client, before_full: old.before_full, ..g.clone() }) }
         }
     }
     if s.games.len() == 2 && next.len() == 1 && next[0].id == s.games[1].id { s.was_alt = .Some(next[0].id) }
@@ -322,8 +337,13 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
         for n in next { if n.id == g.id { known = true } }
         if !known && next.len() < 2 {
             if s.hide_titles && g.titled { s.actions.push(.Title { id: g.id, show: false }) }
-            next.push(g.clone())
+            let client = if next.len() == 1 && next[0].client == 1 { 2 } else { 1 }
+            next.push(Game { client, ..g.clone() })
         }
+    }
+    // Dual Box was restarted after a swap: the windows are still in each other's places.
+    if s.games.is_empty() && next.len() == 2 && s.last.len() == 2 {
+        if s.last[0] != s.last[1] && next[0].rect == s.last[1] && next[1].rect == s.last[0] { next.reverse() }
     }
     if next.len() == 2 {
         // A restarted Main gets its own place back instead of pushing Alt into it.
@@ -502,7 +522,7 @@ fn choose(mut s: State, slot: u64, p: Pick) {
     if !(p is .OnTop) { remember(mut s) }
 }
 
-/// A swap key works everywhere in Windows, so keys you type with need Ctrl or Alt.
+/// These keys work everywhere in Windows, so keys you type with need Ctrl or Alt.
 pub fn key_allowed(k: Key) -> bool {
     if k.vk <= 0 || k.vk > 254 { return false }
     if k.vk == 0x73 && (k.mods & MOD_ALT) != 0 { return false } // Alt+F4
@@ -513,16 +533,22 @@ pub fn key_allowed(k: Key) -> bool {
 
 /// The key pressed after "Set key". Escape keeps the old one.
 pub fn key_captured(mut s: State, k: Key) {
-    if !s.capturing { return }
-    s.capturing = false
+    let .Some(i) = s.capturing else { return }
+    s.capturing = .None
     if k.vk != VK_ESCAPE {
-        if key_allowed(k) {
-            s.key_before = s.hotkey
-            s.key_changing = true
-            s.hotkey = .Some(k)
-        } else { s.key_note = "Use F1 to F24, or combine a key with Ctrl or Alt." }
+        let used: Option<u64> = .None
+        for j in 0..3u64 { if j != i && s.keys[j].key == .Some(k) { used = .Some(j) } }
+        if !key_allowed(k) {
+            s.key_note = "Use F1 to F24, or combine a key with Ctrl or Alt."
+        } else if used is .Some(j) {
+            s.key_note = "That key is already set for \"${KEY_LABELS[j]}\"."
+        } else {
+            s.key_before = s.keys[i].key
+            s.key_changing = .Some(i)
+            s.keys[i].key = .Some(k)
+        }
     }
-    s.actions.push(.SetKey)
+    s.actions.push(.SetKeys)
     s.actions.push(.Save)
 }
 
@@ -536,17 +562,17 @@ fn launch_next(mut s: State) {
     s.actions.push(.Launch)
 }
 
-/// What Windows said about a swap key. A refused new key gives way to the old one, and the
+/// What Windows said about `keys[i]`. A refused new key gives way to the old one, and the
 /// answer is `true` when that old key should be registered again.
-pub fn key_result(mut s: State, ok: bool) -> bool {
-    let changing = s.key_changing
-    s.key_changing = false
-    s.key_blocked = false
-    if ok || s.hotkey.is_none() { return false }
-    if !changing { s.key_blocked = true; return false }
-    s.key_note = "${s.key_name} is already used by another program. Close that program, or choose another key."
-    s.hotkey = s.key_before
-    s.hotkey.is_some()
+pub fn key_result(mut s: State, i: u64, ok: bool) -> bool {
+    let changing = s.key_changing == .Some(i)
+    if changing { s.key_changing = .None }
+    s.keys[i].blocked = false
+    if ok || s.keys[i].key.is_none() { return false }
+    if !changing { s.keys[i].blocked = true; return false }
+    s.key_note = "${s.keys[i].name} is already used by another program. Close that program, or choose another key."
+    s.keys[i].key = s.key_before
+    s.key_before.is_some()
 }
 
 /// Takes in Windows' hover settings. While hovering is off, the delay shown is the one it will use.
@@ -596,7 +622,7 @@ pub fn on(mut s: State, msg: Msg) {
     let menu = s.menu
     if !(msg is .Tick) { s.deleting = .None; s.menu = .None }
     // Moving a window by hand in Dual Box wins over arranging.
-    if msg is .Apply(_) || msg is .Swap || msg is .Choose(_) || msg is .Dragged { .. } { s.arrange_tries = 0 }
+    if msg is .Apply(_) || msg is .Swap || msg is .MakeMain(_) || msg is .Choose(_) || msg is .Dragged { .. } { s.arrange_tries = 0 }
     match msg {
         .Tick => {
             if s.hover_wait > 0 {
@@ -633,6 +659,7 @@ pub fn on(mut s: State, msg: Msg) {
             } else { s.deleting = .Some(i) }
         }
         .Swap => swap_places(mut s)
+        .MakeMain(client) => if s.games.len() == 2 && s.games[1].client == client { swap_places(mut s) }
         .Identify => if !s.games.is_empty() { s.actions.push(.Identify) }
         .Launch => if s.can_launch() {
             s.launch_left = 2 - s.games.len()
@@ -644,20 +671,20 @@ pub fn on(mut s: State, msg: Msg) {
         .Choose(p) => if menu is .Some(m) { choose(mut s, m.slot, p) }
         .ShowSettings(open) => {
             s.settings_open = open
-            if s.capturing { s.capturing = false; s.actions.push(.SetKey) }
+            if s.capturing.is_some() { s.capturing = .None; s.actions.push(.SetKeys) }
         }
         .ToggleTop(slot) => toggle_top(mut s, slot)
-        .CaptureKey => {
-            s.capturing = true
+        .CaptureKey(i) => if i < 3 {
+            s.capturing = .Some(i)
             s.key_note = ""
+            s.key_noted = i
             s.actions.push(.CaptureKey)
         }
-        .ClearKey => {
-            s.capturing = false
-            s.hotkey = .None
-            s.key_blocked = false
+        .ClearKey(i) => if i < 3 {
+            s.capturing = .None
+            s.keys[i] = Hotkey {}
             s.key_note = ""
-            s.actions.push(.SetKey)
+            s.actions.push(.SetKeys)
             s.actions.push(.Save)
         }
         .ToggleMuteAlt => {
@@ -731,7 +758,7 @@ pub fn State.settings(s: State) -> str {
     if !s.arrange { out.push("no_arrange\n") }
     if s.top[0] { out.push("top_main\n") }
     if s.top[1] { out.push("top_alt\n") }
-    if s.hotkey is .Some(k) { out.push("swap_key ${k.mods} ${k.vk}\n") }
+    for i in 0..3u64 { if s.keys[i].key is .Some(k) { out.push("${KEY_SETTINGS[i]} ${k.mods} ${k.vk}\n") } }
     if s.hover_choice is .Some(ms) { out.push("hover_delay $ms\n") }
     if s.game_path != "" { out.push("game ${s.game_path}\n") }
     if s.sound { out.push("volume ${s.volume[0]} ${s.volume[1]}\n") }
@@ -759,9 +786,11 @@ pub fn State.load(text: str) -> State {
             for i in 0..2u64 { s.volume[i] = std.num.clamp(std.num.parse_i64(p[i + 1]) ?? 100, 0, 100) }
             s.sound = true
         }
-        if p[0] == "swap_key" && p.len() == 3 {
-            let k = Key { mods: std.num.parse_i64(p[1]) ?? 0, vk: std.num.parse_i64(p[2]) ?? 0 }
-            if key_allowed(k) { s.hotkey = .Some(k) }
+        for i in 0..3u64 {
+            if p[0] == KEY_SETTINGS[i] && p.len() == 3 {
+                let k = Key { mods: std.num.parse_i64(p[1]) ?? 0, vk: std.num.parse_i64(p[2]) ?? 0 }
+                if key_allowed(k) { s.keys[i].key = .Some(k) }
+            }
         }
         if p.len() == 5 {
             let r = Rect {

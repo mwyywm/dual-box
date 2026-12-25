@@ -148,21 +148,21 @@ test "choosing a swap key, cancelling and removing it" {
     let s = desk()
     let f9 = Key { mods: 0, vk: 0x78 }
     key_captured(mut s, f9)
-    assert s.hotkey.is_none()
-    on(mut s, .CaptureKey)
+    assert s.keys[0].key.is_none()
+    on(mut s, .CaptureKey(0))
     key_captured(mut s, f9)
-    assert s.hotkey == .Some(f9) && !s.capturing
-    on(mut s, .CaptureKey)
+    assert s.keys[0].key == .Some(f9) && s.capturing.is_none()
+    on(mut s, .CaptureKey(0))
     key_captured(mut s, Key { mods: 0, vk: VK_ESCAPE })
-    assert s.hotkey == .Some(f9)
-    on(mut s, .CaptureKey)
+    assert s.keys[0].key == .Some(f9)
+    on(mut s, .CaptureKey(0))
     key_captured(mut s, Key { mods: 0, vk: 0x45 })
-    assert s.hotkey == .Some(f9) && s.key_note != ""
+    assert s.keys[0].key == .Some(f9) && s.key_note != ""
     on(mut s, .ToggleTop(0))
     let back = State.load(s.settings())
-    assert back.hotkey == .Some(f9) && back.top[0] && !back.top[1]
-    on(mut s, .ClearKey)
-    assert s.hotkey.is_none() && State.load(s.settings()).hotkey.is_none()
+    assert back.keys[0].key == .Some(f9) && back.top[0] && !back.top[1]
+    on(mut s, .ClearKey(0))
+    assert s.keys[0].key.is_none() && State.load(s.settings()).keys[0].key.is_none()
 }
 
 test "dragging the delay slider writes to Windows once, after it settles" {
@@ -267,10 +267,10 @@ test "the settings page and the menu draw, and their buttons work" {
     w.input_with(mut s, .Activate { id: root.child("main").child("tools").child("settings") }, draw, test_on)
     assert s.settings_open
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Activate { id: root.child("settings").child("list").child("key").child("set") }, draw, test_on)
-    assert s.capturing
+    w.input_with(mut s, .Activate { id: root.child("settings").child("list").child("key0").child("set") }, draw, test_on)
+    assert s.capturing.is_some()
     w.input_with(mut s, .Activate { id: root.child("settings").child("head").child("back") }, draw, test_on)
-    assert !s.settings_open && !s.capturing
+    assert !s.settings_open && s.capturing.is_none()
     open_menu(mut s, 0)
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -319,14 +319,14 @@ test "a refused new swap key gives way to the old one" {
     let old = Key { mods: MOD_CTRL, vk: 0x51 }
     let new = Key { mods: MOD_CTRL | MOD_SHIFT, vk: 0x31 }
     assert key_allowed(new)
-    s.hotkey = .Some(old)
-    on(mut s, .CaptureKey)
+    s.keys[0].key = .Some(old)
+    on(mut s, .CaptureKey(0))
     key_captured(mut s, new)
-    assert s.hotkey == .Some(new) && s.actions[1] is .SetKey && s.actions[2] is .Save
-    assert key_result(mut s, false)
-    assert s.hotkey == .Some(old) && s.key_note != ""
-    assert !key_result(mut s, true) && !s.key_blocked && s.key_note != ""
-    assert !key_result(mut s, false) && s.key_blocked && s.hotkey == .Some(old)
+    assert s.keys[0].key == .Some(new) && s.actions[1] is .SetKeys && s.actions[2] is .Save
+    assert key_result(mut s, 0, false)
+    assert s.keys[0].key == .Some(old) && s.key_note != ""
+    assert !key_result(mut s, 0, true) && !s.keys[0].blocked && s.key_note != ""
+    assert !key_result(mut s, 0, false) && s.keys[0].blocked && s.keys[0].key == .Some(old)
 }
 
 test "hover delay starts at 150 ms and remembers a choice" {
@@ -445,4 +445,47 @@ test "a restarted Main gets its own place back" {
     assert s.games[0].id == 3 && s.games[1].id == 2
     wait(mut s, ARRANGE_WAIT)
     assert s.actions.len() == 1 && s.games[0].rect == BIG
+}
+test "a client key makes that client Main, and does nothing if it already is" {
+    let s = State { monitors: desk().monitors, arrange: false }
+    refresh_games(mut s, [Game { id: 7, rect: BIG }, Game { id: 8, rect: SIDE }])
+    assert s.games[0].client == 1 && s.games[1].client == 2
+    on(mut s, .MakeMain(1))
+    assert s.actions.is_empty()
+    on(mut s, .MakeMain(2))
+    assert s.games[0].id == 8 && s.games[0].client == 2 && s.games[0].rect == BIG
+    s.actions.clear()
+    on(mut s, .MakeMain(2))
+    assert s.actions.is_empty()
+    on(mut s, .MakeMain(1))
+    assert s.games[0].id == 7
+    // A restarted client gets the free number back.
+    refresh_games(mut s, [Game { id: 8, rect: SIDE }])
+    assert s.games[0].client == 2
+    on(mut s, .MakeMain(1))
+    refresh_games(mut s, [Game { id: 8, rect: SIDE }, Game { id: 9, rect: BIG }])
+    assert s.games[1].client == 1
+}
+
+test "swapped clients are recognised when Dual Box restarts" {
+    let s = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    refresh_games(mut s, [Game { id: 7, rect: SIDE }, Game { id: 8, rect: BIG }])
+    assert s.games[0].id == 8 && s.games[0].client == 2 && s.games[1].client == 1
+}
+
+test "each key is saved on its own, and one key can't do two things" {
+    let s = desk()
+    let f9 = Key { mods: 0, vk: 0x78 }
+    let f10 = Key { mods: 0, vk: 0x79 }
+    on(mut s, .CaptureKey(1))
+    key_captured(mut s, f9)
+    on(mut s, .CaptureKey(2))
+    key_captured(mut s, f9)
+    assert s.keys[2].key.is_none() && s.key_noted == 2 && s.key_note.contains("client 1")
+    on(mut s, .CaptureKey(2))
+    key_captured(mut s, f10)
+    let back = State.load(s.settings())
+    assert back.keys[0].key.is_none() && back.keys[1].key == .Some(f9) && back.keys[2].key == .Some(f10)
+    on(mut s, .ClearKey(1))
+    assert s.keys[1].key.is_none() && s.keys[2].key == .Some(f10)
 }

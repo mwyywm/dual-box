@@ -47,7 +47,7 @@ int32_t dualbox_monitors(int64_t *out, size_t cap) {
 
 // ---- Game windows ----
 
-typedef struct { DWORD pids[32]; int pid_count; int64_t *out; size_t cap; int32_t count; } WindowList;
+typedef struct { DWORD pids[32]; int pid_count; int order[MAX_FOUND]; int64_t *out; size_t cap; int32_t count; } WindowList;
 
 // The rectangle you can see, without the invisible resize border Windows adds.
 static RECT visible_rect(HWND h) {
@@ -61,9 +61,9 @@ static BOOL CALLBACK add_window(HWND h, LPARAM lp) {
     if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
-    bool ours = false;
-    for (int i = 0; i < l->pid_count; i++) ours |= l->pids[i] == pid;
-    if (!ours) return TRUE;
+    int at = 0;
+    while (at < l->pid_count && l->pids[at] != pid) at++;
+    if (at == l->pid_count) return TRUE;
     if (l->count >= MAX_FOUND || (size_t)(l->count + 1) * WINDOW_FIELDS > l->cap) return FALSE;
     RECT r = visible_rect(h);
     WINDOWPLACEMENT wp = { .length = sizeof wp };
@@ -75,8 +75,20 @@ static BOOL CALLBACK add_window(HWND h, LPARAM lp) {
     o[5] = (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
     o[6] = IsIconic(h) != 0;
     o[7] = (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    l->order[l->count] = at;
     g_found[l->count++] = h;
     return TRUE;
+}
+
+// Windows lists processes oldest first, so this puts the game that started first in front.
+static void sort_by_start(WindowList *l) {
+    for (int i = 1; i < l->count; i++) {
+        for (int j = i; j > 0 && l->order[j] < l->order[j - 1]; j--) {
+            int n = l->order[j]; l->order[j] = l->order[j - 1]; l->order[j - 1] = n;
+            int64_t row[WINDOW_FIELDS], *b = l->out + (size_t)j * WINDOW_FIELDS, *a = b - WINDOW_FIELDS;
+            memcpy(row, a, sizeof row); memcpy(a, b, sizeof row); memcpy(b, row, sizeof row);
+        }
+    }
 }
 
 int32_t dualbox_windows(const uint8_t *exe, size_t exe_len, int64_t *out, size_t cap) {
@@ -91,6 +103,7 @@ int32_t dualbox_windows(const uint8_t *exe, size_t exe_len, int64_t *out, size_t
     }
     CloseHandle(snap);
     if (l.pid_count) EnumWindows(add_window, (LPARAM)&l);
+    sort_by_start(&l);
     g_found_count = l.count;
     return l.count;
 }
@@ -156,8 +169,8 @@ static LRESULT CALLBACK label_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-// Labels game `slot` (0 or 1) with its number and name.
-int32_t dualbox_identify(int64_t id, int64_t slot, const uint8_t *name, size_t len) {
+// Labels the game in place `slot` (0 or 1) with its client number and the place's name.
+int32_t dualbox_identify(int64_t id, int64_t slot, int64_t client, const uint8_t *name, size_t len) {
     static ATOM cls;
     HWND game = usable(id);
     if (!game || IsIconic(game) || slot < 0 || slot > 1) return 0;
@@ -168,7 +181,7 @@ int32_t dualbox_identify(int64_t id, int64_t slot, const uint8_t *name, size_t l
     Label *l = &g_labels[slot];
     if (l->win) DestroyWindow(l->win);
     *l = (Label){ .color = slot ? RGB(180, 105, 5) : RGB(37, 99, 235) };
-    l->number[0] = (wchar_t)(L'1' + slot);
+    l->number[0] = (wchar_t)(L'0' + client);
     MultiByteToWideChar(CP_UTF8, 0, (const char *)name, (int)len, l->name, 31);
     RECT r = visible_rect(game);
     int dpi = (int)GetDpiForWindow(game), w = 300 * dpi / 96, h = 220 * dpi / 96;
@@ -328,12 +341,14 @@ int32_t dualbox_set_hover(int32_t on, int32_t raise, int64_t ms) {
            SystemParametersInfoW(SPI_SETACTIVEWINDOWTRACKING, 0, (PVOID)(intptr_t)(on != 0), SPIF_UPDATEINIFILE);
 }
 
-// ---- This tool's own window: right-clicks, choosing a key, and the swap key ----
+// ---- This tool's own window: right-clicks, choosing a key, and the keys that work in-game ----
 
-#define SWAP_ID 1
+#define KEYS 3 // their hotkey ids are 1 to KEYS
 
 static HWND g_self;
-static bool g_clicked, g_capturing, g_captured, g_swap;
+static bool g_clicked, g_capturing, g_captured;
+static int32_t g_pressed[16]; // hotkey ids, oldest first
+static int g_pressed_count;
 static POINT g_click;
 static int64_t g_key[2]; // MOD_* flags, virtual key
 
@@ -347,8 +362,9 @@ static LRESULT CALLBACK on_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
             g_clicked = true;
             break;
         case WM_HOTKEY:
-            if (wp == SWAP_ID) { g_swap = true; return 0; }
-            break;
+            if (wp < 1 || wp > KEYS) break;
+            if (g_pressed_count < 16) g_pressed[g_pressed_count++] = (int32_t)wp;
+            return 0;
         case WM_KEYDOWN: case WM_SYSKEYDOWN:
             if (!g_capturing) break;
             if (g_captured || wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU || wp == VK_LWIN || wp == VK_RWIN) return 0;
@@ -433,9 +449,9 @@ int32_t dualbox_right_click(int64_t *out, size_t cap) {
     return 1;
 }
 
-// Waits for the next key pressed in this window. The current swap key is released meanwhile.
+// Waits for the next key pressed in this window. The current keys are released meanwhile.
 void dualbox_capture_key(void) {
-    if (self()) UnregisterHotKey(g_self, SWAP_ID);
+    for (int i = 1; self() && i <= KEYS; i++) UnregisterHotKey(g_self, i);
     g_captured = false;
     g_capturing = true;
 }
@@ -446,18 +462,20 @@ int32_t dualbox_captured_key(int64_t *out, size_t cap) {
     return 1;
 }
 
-// Sets the swap key, or clears it when `vk` is 0. Ends any capture.
-int32_t dualbox_set_hotkey(int64_t mods, int64_t vk) {
-    g_capturing = g_captured = g_swap = false;
-    if (!self()) return 0;
-    UnregisterHotKey(g_self, SWAP_ID);
-    return !vk || RegisterHotKey(g_self, SWAP_ID, (UINT)mods | MOD_NOREPEAT, (UINT)vk);
+// Sets key `key` (0 to KEYS - 1), or clears it when `vk` is 0. Ends any capture.
+int32_t dualbox_set_hotkey(int64_t key, int64_t mods, int64_t vk) {
+    g_capturing = g_captured = false;
+    if (!self() || key < 0 || key >= KEYS) return 0;
+    UnregisterHotKey(g_self, (int)key + 1);
+    return !vk || RegisterHotKey(g_self, (int)key + 1, (UINT)mods | MOD_NOREPEAT, (UINT)vk);
 }
 
-int32_t dualbox_swap_pressed(void) {
-    bool was = g_swap;
-    g_swap = false;
-    return was;
+// The oldest key press not handled yet, from 1 to KEYS, or 0.
+int32_t dualbox_key_pressed(void) {
+    if (!g_pressed_count) return 0;
+    int32_t key = g_pressed[0];
+    memmove(g_pressed, g_pressed + 1, (size_t)--g_pressed_count * sizeof *g_pressed);
+    return key;
 }
 
 // Writes a key's name in the user's keyboard language, as UTF-8.
