@@ -1,4 +1,4 @@
-/// Dual Box: arranges two World of Warcraft windows. It moves windows and nothing else; it never
+/// dual-box: arranges two World of Warcraft windows. It moves windows and nothing else; it never
 /// sends keys or clicks to the game.
 namespace dualbox
 
@@ -21,13 +21,17 @@ pub extern service Win {
     fn captured_key(mut out: [i64]) -> i32 = "dualbox_captured_key"
     fn set_hotkey(key: i64, mods: i64, vk: i64) -> i32 = "dualbox_set_hotkey"
     fn key_pressed() -> i32 = "dualbox_key_pressed"
+    fn set_bar(height: i32, buttons: i32) = "dualbox_set_bar"
+    fn minimize() = "dualbox_minimize"
+    fn close() = "dualbox_close"
     fn set_tray(text: [u8]) = "dualbox_set_tray"
     fn tray_chosen() -> i32 = "dualbox_tray_chosen"
     fn key_name(vk: i64, mut out: [u8]) -> i32 = "dualbox_key_name"
 }
 
 const WIN_W: f32 = 640.0
-const WIN_H: f32 = 860.0
+const WIN_H: f32 = 884.0
+const BAR_BUTTON_W: f32 = 44.0
 const MENU_W: f32 = 210.0
 const NAMES: [str; 2] = ["Main", "Alt"]
 const TICK_MS: i64 = 50
@@ -184,7 +188,7 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
     v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         ui.kit.section_heading(mut v, "h1", "Keys", .Dark)
         for i in 0..3u64 { key_row(s, i, mut v) }
-        v.text("keynote", "Keys work while you play. Other programs won't see them while Dual Box is open.", muted)
+        v.text("keynote", "Keys work while you play. Other programs won't see them while dual-box is open.", muted)
         v.text("clientnote", "Client 1 is the WoW you started first. Press Identify to see which is which.", muted)
 
         ui.kit.section_heading(mut v, "h2", "Windows", .Dark)
@@ -207,9 +211,9 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         let amber = ui.Color.from_rgb(0xf59e0b, 1.0)
         let warn = v.style(ui.Style { bg: .Some(amber.with_alpha(0.12)), border: .Some(amber), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(10.0) })
         v.col("hovernote", ui.Box { w: .Fill, gap: 4.0, style: warn }) { mut v =>
-            v.text("what", "This changes your Windows settings, not just Dual Box.", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
-            v.text("reach", "While Dual Box is open, it affects every program on this PC.", ui.StyleId.none())
-            v.text("undo", "When you close Dual Box, your old Windows settings are put back.", ui.StyleId.none())
+            v.text("what", "This changes your Windows settings, not just dual-box.", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+            v.text("reach", "While dual-box is open, it affects every program on this PC.", ui.StyleId.none())
+            v.text("undo", "When you close dual-box, your old Windows settings are put back.", ui.StyleId.none())
         }
         ui.kit.switch(mut v, "hover", "Focus a window when the mouse is over it", s.hover, .ToggleHover, .Dark)
         ui.kit.switch(mut v, "raise", "Also raise it above other windows", s.hover_raise, .ToggleHoverRaise, .Dark)
@@ -276,14 +280,62 @@ fn draw_menu(s: State, m: Menu, mut v: ui.View<Msg>) {
     }
 }
 
+// ---- Title bar ----
+
+/// The app's icon, as in app.ico.
+fn draw_logo(mut v: ui.View<Msg>) {
+    let red = ui.Color.from_rgb(0xdc2626, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let tile = v.style(ui.Style { bg: .Some(red), radius: 4.0, pad: ui.Insets { left: 3.0, top: 4.0 } })
+    v.stack("logo", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: tile }) { mut v =>
+        v.decorative()
+        let big = v.style(ui.Style { border: .Some(white), border_w: 1.0, pad: ui.Insets { left: 5.0, top: 4.0 } })
+        v.stack("big", ui.Box { w: .Fixed(12.0), h: .Fixed(10.0), style: big }) { mut v =>
+            v.rect("small", ui.Box { w: .Fixed(5.0), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(white) }) })
+        }
+    }
+}
+
+/// A title bar button: grey until the mouse is over it, then lit with `hover` behind it.
+fn bar_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, hover: ui.Color, move msg: Msg) {
+    let t = ui.Theme.dark()
+    let id = v.scope_id().child(key).child("action")
+    let ink = if v.hover_within(id) { ui.Color.from_rgb(0xffffff, 1.0) } else { t.muted }
+    v.stack(key, ui.Box { w: .Fixed(BAR_BUTTON_W), h: .Fixed(BAR_H) }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear())
+            hover_bg: .Some(hover), pressed_bg: .Some(hover.with_alpha(0.7)), focus_for: id
+        })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+        let mid = ui.Insets { left: (BAR_BUTTON_W - 14.0) / 2.0, top: (BAR_H - 14.0) / 2.0 }
+        v.col("overlay", ui.Box { h: .Fill, pad: mid }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", symbol, 14.0, 11.0, ui.FACE_REGULAR, .Color { color: ink })
+        }
+    }
+}
+
+fn draw_bar(mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v =>
+        draw_logo(mut v)
+        v.rect("gap", ui.Box { w: .Fixed(9.0), h: .Fixed(1.0) })
+        v.text("name", "dual-box", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }))
+        v.space()
+        bar_button(mut v, "minimize", "Minimize", "minus", ui.Theme.dark().border, .Minimize)
+        bar_button(mut v, "close", "Close", "xmark", ui.Color.from_rgb(0xdc2626, 1.0), .Close)
+    }
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(MAP_X) })
+    let pad = ui.Insets { left: MAP_X, top: MAP_Y, right: MAP_X, bottom: MAP_X }
+    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad })
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if s.settings_open {
             v.col("settings", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v => draw_settings(s, mut v) }
         } else {
             v.col("main", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v => draw_main(s, mut v) }
         }
+        draw_bar(mut v)
         if s.menu is .Some(m) { if m.slot < s.games.len() { draw_menu(s, m, mut v) } }
     }
 }
@@ -338,14 +390,14 @@ fn set_hover(mut s: State) needs { Win } {
     if s.hover_before.is_none() || !write_hover(Hover { on: s.hover, raise: s.hover_raise, ms: s.hover_ms }) { s.blocked = true }
 }
 
-/// Puts Windows' hover settings back as Dual Box closes.
+/// Puts Windows' hover settings back as dual-box closes.
 fn restore_hover(mut s: State, dir: str) needs { Win, std.sys.Fs } {
     if hover_end(mut s) is .Some(before) {
         if write_hover(before) { write(mut s, "$dir\\dualbox.txt", s.settings()) }
     }
 }
 
-/// Shows the volumes Windows has now, until Dual Box is asked to manage them.
+/// Shows the volumes Windows has now, until dual-box is asked to manage them.
 fn read_volumes(mut s: State) needs { Win } {
     if s.sound { return }
     for i in 0..s.games.len() {
@@ -424,6 +476,8 @@ fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
                     write(mut s, "$dir\\dualbox.txt", s.settings())
                 }
             }
+            .Minimize => Win.minimize()
+            .Close => Win.close()
             .Identify => for i in 0..s.games.len() { let _ = Win.identify(s.games[i].id, i.to_i64(), s.games[i].client, NAMES[i]) }
             .Save => write(mut s, "$dir\\dualbox.txt", s.settings())
             .SaveLayouts => write(mut s, "$dir\\dualbox-layouts.txt", s.layouts_text())
@@ -448,9 +502,10 @@ pub fn main() -> u8 {
         }
         s.actions.push(.SetKeys)
         if s.hover_used { s.actions.push(.Hover); s.actions.push(.Save) }
-        let sh = ui.Window.open(WIN_W, WIN_H, "Dual Box", .Dark, .Standard {})
+        let sh = ui.Window.open(WIN_W, WIN_H, "dual-box", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
+        Win.set_bar(BAR_H.to_i32(), (BAR_BUTTON_W * 2.0).to_i32())
         let w = ui.Scene.new<Msg>(WIN_W, WIN_H)
         ui.dispatch_with(mut w, mut s, .Tick, draw) { mut s, move msg, move cmds =>
             step(mut s, msg, exe, dir)

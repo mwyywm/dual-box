@@ -411,7 +411,7 @@ test "arranging is skipped when it isn't wanted" {
     let small = Rect { x: 50, y: 50, w: 800, h: 600 }
     let one: Vec<Game> = [Game { id: 1, rect: small }]
     let both: Vec<Game> = [Game { id: 1, rect: small }, Game { id: 2, rect: small }]
-    // Both were open before Dual Box.
+    // Both were open before dual-box.
     let a = State { monitors: desk().monitors, last: [BIG, SIDE] }
     refresh_games(mut a, both)
     wait(mut a, 300)
@@ -472,7 +472,7 @@ test "a client key makes that client Main, and does nothing if it already is" {
     assert s.games[1].client == 1
 }
 
-test "swapped clients are recognised when Dual Box restarts" {
+test "swapped clients are recognised when dual-box restarts" {
     let s = State { monitors: desk().monitors, last: [BIG, SIDE] }
     refresh_games(mut s, [Game { id: 7, rect: SIDE }, Game { id: 8, rect: BIG }])
     assert s.games[0].id == 8 && s.games[0].client == 2 && s.games[1].client == 1
@@ -558,4 +558,16 @@ test "the tray menu picks Main and layouts" {
     assert none.tray_text().starts_with("x") && !none.tray_text().contains("\no")
     for line in 0..9u64 { tray_chosen(mut none, line) }
     assert none.actions.is_empty()
+}
+test "the title bar's buttons minimise and close" {
+    let s = desk()
+    let w = ui.Scene.open<Msg>(256, 640.0, 884.0)
+    let sh = ui.FakeShell {}
+    let bar = ui.key("root").child("bar")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: bar.child("minimize").child("action") }, draw, test_on)
+    assert s.actions.len() == 1 && s.actions[0] is .Minimize
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: bar.child("close").child("action") }, draw, test_on)
+    assert s.actions.len() == 2 && s.actions[1] is .Close
 }

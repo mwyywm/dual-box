@@ -336,7 +336,7 @@ int32_t dualbox_hover(int64_t *out, size_t cap) {
 
 int32_t dualbox_set_hover(int32_t on, int32_t raise, int64_t ms) {
     // These take the value itself in the pointer argument. Without SPIF_UPDATEINIFILE Windows forgets
-    // them at sign-out, so the player's own settings return even if Dual Box can't restore them.
+    // them at sign-out, so the player's own settings return even if dual-box can't restore them.
     return SystemParametersInfoW(SPI_SETACTIVEWNDTRKTIMEOUT, 0, (PVOID)(intptr_t)ms, 0) &&
            SystemParametersInfoW(SPI_SETACTIVEWNDTRKZORDER, 0, (PVOID)(intptr_t)(raise != 0), 0) &&
            SystemParametersInfoW(SPI_SETACTIVEWINDOWTRACKING, 0, (PVOID)(intptr_t)(on != 0), 0);
@@ -361,6 +361,7 @@ static int64_t g_key[2]; // MOD_* flags, virtual key
 #define CMD_OPEN 0x9001
 #define CMD_EXIT 0x9002
 
+static int g_bar, g_bar_buttons; // points: our title bar's height, and its buttons' width on the right
 static UINT g_taskbar_created; // sent when Explorer restarts and has forgotten the icon
 
 static HICON app_icon(HWND h, int metric) {
@@ -371,7 +372,7 @@ static HICON app_icon(HWND h, int metric) {
 
 static void tray_add(HWND h) {
     NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = h, .uID = TRAY_ID, .uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
-                          .uCallbackMessage = TRAY_MSG, .hIcon = app_icon(h, SM_CXSMICON), .szTip = L"Dual Box" };
+                          .uCallbackMessage = TRAY_MSG, .hIcon = app_icon(h, SM_CXSMICON), .szTip = L"dual-box" };
     Shell_NotifyIconW(NIM_ADD, &n);
 }
 
@@ -403,7 +404,7 @@ int32_t dualbox_tray_chosen(void) {
 static HMENU build_menu(void) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return NULL;
-    AppendMenuW(menu, MF_STRING, CMD_OPEN, L"Open Dual Box");
+    AppendMenuW(menu, MF_STRING, CMD_OPEN, L"Open dual-box");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     const char *at = g_tray, *end = g_tray + g_tray_len;
     for (int line = 1; at < end && line <= MAX_ITEMS; line++) {
@@ -457,6 +458,26 @@ static LRESULT CALLBACK on_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_
             if (LOWORD(lp) == WM_LBUTTONUP) open_self(h);
             if (LOWORD(lp) == WM_RBUTTONUP) tray_menu(h);
             return 0;
+        case WM_NCCALCSIZE:
+            if (wp) return 0; // the whole window is ours to draw
+            break;
+        case WM_NCHITTEST: {
+            // The empty part of our title bar moves the window, as a normal one does.
+            POINT at = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            RECT r;
+            int dpi = (int)GetDpiForWindow(h);
+            ScreenToClient(h, &at);
+            GetClientRect(h, &r);
+            bool bar = at.y < MulDiv(g_bar, dpi, 96) && at.x < r.right - MulDiv(g_bar_buttons, dpi, 96);
+            return bar ? HTCAPTION : HTCLIENT;
+        }
+        case WM_MOUSELEAVE:
+            // The UI library misses this, so a button would stay lit. Move its mouse off everything.
+            if (GetCapture() != h) DefSubclassProc(h, WM_MOUSEMOVE, 0, MAKELPARAM(-1000, -1000));
+            break;
+        case WM_SYSCOMMAND:
+            if ((wp & 0xFFF0) == SC_MAXIMIZE || (wp & 0xFFF0) == SC_SIZE) return 0; // see fix_frame
+            break;
         case WM_COMMAND:
             if (LOWORD(wp) == CMD_OPEN) { open_self(h); return 0; }
             if (LOWORD(wp) > CMD_ITEM && LOWORD(wp) <= CMD_ITEM + MAX_ITEMS) { g_chosen = LOWORD(wp) - CMD_ITEM; return 0; }
@@ -496,12 +517,22 @@ static BOOL CALLBACK find_self(HWND h, LPARAM lp) {
     return FALSE;
 }
 
+// Takes away Windows' title bar, the resize edges and maximising. The space inside stays the same.
+static void fix_frame(HWND h) {
+    RECT r;
+    if (!GetClientRect(h, &r)) return;
+    SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) & ~(LONG_PTR)(WS_THICKFRAME | WS_MAXIMIZEBOX));
+    DWORD round = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(h, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof round);
+    SetWindowPos(h, NULL, 0, 0, r.right, r.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
 // Call these from the window's own thread, once it is open.
 static HWND self(void) {
     if (!g_self) {
         EnumThreadWindows(GetCurrentThreadId(), find_self, (LPARAM)&g_self);
         if (g_self) {
             SetWindowSubclass(g_self, on_message, 1, 0);
+            fix_frame(g_self);
             SendMessageW(g_self, WM_SETICON, ICON_BIG, (LPARAM)app_icon(g_self, SM_CXICON));
             SendMessageW(g_self, WM_SETICON, ICON_SMALL, (LPARAM)app_icon(g_self, SM_CXSMICON));
             g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -549,6 +580,16 @@ int32_t dualbox_choose_game(uint8_t *out, size_t cap) {
                         .Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY };
     return GetOpenFileNameW(&o) ? to_utf8(path, out, cap) : 0;
 }
+
+// Tells the window which part of it is our title bar. Call once, when it is open.
+void dualbox_set_bar(int32_t height, int32_t buttons) {
+    g_bar = height;
+    g_bar_buttons = buttons;
+    self();
+}
+
+void dualbox_minimize(void) { if (self()) ShowWindow(g_self, SW_MINIMIZE); }
+void dualbox_close(void) { if (self()) PostMessageW(g_self, WM_CLOSE, 0, 0); }
 
 // Writes the last right-click in hundredths of a point.
 int32_t dualbox_right_click(int64_t *out, size_t cap) {

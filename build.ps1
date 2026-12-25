@@ -1,4 +1,4 @@
-# Builds Dual Box, then does two things Blood can't do yet: gives the program its icon, and marks it
+# Builds dual-box, then does two things Blood can't do yet: gives the program its icon, and marks it
 # as a window program so that no terminal opens with it.
 #   powershell -ExecutionPolicy Bypass -File build.ps1 [-Out dualbox.exe]
 param([string]$Out = 'dualbox.exe')

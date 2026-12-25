@@ -3,7 +3,9 @@
 namespace dualbox
 
 pub const MAP_X: f32 = 20.0
-pub const MAP_Y: f32 = 20.0
+/// Height of the title bar dual-box draws itself.
+pub const BAR_H: f32 = 36.0
+pub const MAP_Y: f32 = 44.0
 pub const MAP_W: f32 = 600.0
 pub const MAP_H: f32 = 260.0
 const HOVER_DEFAULT: i64 = 150
@@ -78,6 +80,8 @@ pub enum Action {
     Sound
     /// Shows each window's number and name on top of it for a moment.
     Identify
+    Minimize
+    Close
     Save
     SaveLayouts
 }
@@ -134,14 +138,14 @@ pub struct State {
     pub arrange: bool = true
     pub arrange_wait: u64 = 0
     pub arrange_tries: u64 = 0
-    /// Dual Box has seen fewer than two games, so a second one is newly opened.
+    /// dual-box has seen fewer than two games, so a second one is newly opened.
     pub waiting: bool = false
     /// The Alt window that was left when Main closed.
     pub was_alt: Option<i64> = .None
     /// Whether Main and Alt stay above other windows.
     pub top: [bool; 2] = [false, false]
     pub menu: Option<Menu> = .None
-    /// Dual Box leaves the volumes alone until one of the sound settings is used.
+    /// dual-box leaves the volumes alone until one of the sound settings is used.
     pub sound: bool = false
     pub mute_alt: bool = false
     /// Percent, for Main and Alt.
@@ -168,14 +172,14 @@ pub struct State {
     pub hover: bool = false
     pub hover_raise: bool = false
     pub hover_ms: i64 = HOVER_DEFAULT
-    /// The delay picked in Dual Box, if any.
+    /// The delay picked in dual-box, if any.
     pub hover_choice: Option<i64> = .None
     /// Ticks left before a slider change is written, so a drag writes once.
     pub hover_wait: u64 = 0
-    /// The player has set hovering in Dual Box, so it is switched to that whenever Dual Box opens.
+    /// The player has set hovering in dual-box, so it is switched to that whenever dual-box opens.
     pub hover_used: bool = false
-    /// What Windows had before Dual Box changed it, put back on exit. It is saved too, in case
-    /// Dual Box is stopped before it can do that.
+    /// What Windows had before dual-box changed it, put back on exit. It is saved too, in case
+    /// dual-box is stopped before it can do that.
     pub hover_before: Option<Hover> = .None
     pub drag: Option<Drag> = .None
     pub found: u64 = 0
@@ -195,6 +199,8 @@ pub enum Msg {
     /// Makes client 1 or 2 Main, if it isn't already.
     MakeMain(i64)
     Identify
+    Minimize
+    Close
     Launch
     ChooseGame
     CloseMenu
@@ -368,7 +374,7 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
             next.push(Game { client, ..g.clone() })
         }
     }
-    // Dual Box was restarted after a swap: the windows are still in each other's places.
+    // dual-box was restarted after a swap: the windows are still in each other's places.
     if s.games.is_empty() && next.len() == 2 && s.last.len() == 2 {
         if s.last[0] != s.last[1] && next[0].rect == s.last[1] && next[1].rect == s.last[0] { next.reverse() }
     }
@@ -648,7 +654,7 @@ pub fn hover_begin(mut s: State, now: Hover) {
     if s.hover_before.is_none() { s.hover_before = .Some(now) }
 }
 
-/// The settings to put back when Dual Box closes, if it changed them.
+/// The settings to put back when dual-box closes, if it changed them.
 pub fn hover_end(mut s: State) -> Option<Hover> {
     let before = s.hover_before
     s.hover_before = .None
@@ -707,7 +713,7 @@ pub fn on(mut s: State, msg: Msg) {
     let deleting = s.deleting
     let menu = s.menu
     if !(msg is .Tick) { s.deleting = .None; s.menu = .None }
-    // Moving a window by hand in Dual Box wins over arranging.
+    // Moving a window by hand in dual-box wins over arranging.
     if msg is .Apply(_) || msg is .Swap || msg is .MakeMain(_) || msg is .Choose(_) || msg is .Dragged { .. } { s.arrange_tries = 0 }
     match msg {
         .Tick => {
@@ -747,6 +753,8 @@ pub fn on(mut s: State, msg: Msg) {
         .Swap => swap_places(mut s)
         .MakeMain(client) => if s.games.len() == 2 && s.games[1].client == client { swap_places(mut s) }
         .Identify => if !s.games.is_empty() { s.actions.push(.Identify) }
+        .Minimize => s.actions.push(.Minimize)
+        .Close => s.actions.push(.Close)
         .Launch => if s.can_launch() {
             s.launch_left = 2 - s.games.len()
             s.launch_failed = false
