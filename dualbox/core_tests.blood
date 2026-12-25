@@ -15,10 +15,6 @@ test "layouts fill the primary monitor by default" {
     assert s.active().len() == 1 && s.active()[0].full == BIG
     let side = s.layout(.SideBySide)
     assert side[0] == Rect { x: 0, y: 0, w: 1280, h: 1440 } && side[1] == Rect { x: 1280, y: 0, w: 1280, h: 1440 }
-    let stacked = s.layout(.Stacked)
-    assert stacked[1] == Rect { x: 0, y: 720, w: 2560, h: 720 }
-    let big = s.layout(.MainAndAlt)
-    assert big[0].w + big[1].w == 2560 && big[0].overlap(big[1]).w == 0
     assert s.layout(.PerMonitor).is_empty()
 }
 
@@ -72,22 +68,117 @@ test "a cancelled drag changes nothing" {
     assert s.games[0].rect == before && s.actions.is_empty()
 }
 
-test "right-click makes the clicked window full screen and back" {
+priv fn open_menu(mut s: State, slot: u64) {
+    let .Some(m) = s.on_map(s.games[slot].rect) else { assert false; return }
+    right_click(mut s, MAP_X + m.0 + 5.0, MAP_Y + m.1 + 5.0)
+    assert s.menu is .Some(_)
+}
+
+test "right-click opens a menu and changes nothing by itself" {
     let s = desk()
     let before = s.games[1].rect
-    let .Some(m) = s.on_map(before) else { assert false; return }
-    right_click(mut s, MAP_X + m.0 + 5.0, MAP_Y + m.1 + 5.0)
-    assert s.games[1].rect == BIG && s.games[0].rect.w == 800
-    right_click(mut s, MAP_X + m.0 + 5.0, MAP_Y + m.1 + 5.0)
-    assert s.games[1].rect == before
-    let n = s.actions.len()
+    open_menu(mut s, 1)
+    let .Some(m) = s.menu else { assert false; return }
+    assert m.slot == 1 && s.games[1].rect == before && s.actions.is_empty()
+    on(mut s, .Tick)
+    assert s.menu.is_some()
+    on(mut s, .CloseMenu)
+    assert s.menu.is_none()
+    open_menu(mut s, 1)
     right_click(mut s, 5.0, 5.0)
-    assert s.actions.len() == n
+    assert s.menu.is_none()
+}
+
+test "the menu makes a window full screen and restores it" {
+    let s = desk()
+    let before = s.games[1].rect
+    open_menu(mut s, 1)
+    on(mut s, .Choose(.Full))
+    assert s.games[1].rect == BIG && s.is_full(1) && s.menu.is_none()
+    open_menu(mut s, 1)
+    on(mut s, .Choose(.Full))
+    assert s.games[1].rect == before && !s.is_full(1)
+}
+
+test "the menu places a window on half a monitor or the next one" {
+    let s = desk()
+    open_menu(mut s, 0)
+    on(mut s, .Choose(.RightHalf))
+    assert s.games[0].rect == Rect { x: 1280, y: 0, w: 1280, h: 1440 }
+    on(mut s, .ToggleMonitor(0))
+    open_menu(mut s, 0)
+    on(mut s, .Choose(.NextMonitor))
+    assert s.games[0].rect.overlap(SIDE) == s.games[0].rect
+    on(mut s, .Choose(.Full))
+    assert !s.is_full(0)
+}
+
+test "swapping trades places, and always on top stays with the place" {
+    let s = desk()
+    on(mut s, .ToggleTop(1))
+    s.actions.clear()
+    let a = s.games[0].rect
+    let b = s.games[1].rect
+    on(mut s, .Swap)
+    assert s.games[0].id == 2 && s.games[0].rect == a && s.games[1].id == 1 && s.games[1].rect == b
+    assert !s.games[0].top && s.games[1].top && s.actions.len() == 4
+    on(mut s, .Swap)
+    assert s.games[0].id == 1 && s.games[0].rect == a
+}
+
+test "a window that starts later gets its always-on-top choice" {
+    let s = desk()
+    let _ = s.games.pop()?
+    on(mut s, .ToggleTop(1))
+    s.actions.clear()
+    refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: SIDE }])
+    assert s.games[1].top && s.actions.len() == 1
+    refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: SIDE, top: true }])
+    assert s.actions.len() == 1
+}
+
+test "typing keys need Ctrl or Alt to become the swap key" {
+    assert !key_allowed(Key { mods: 0, vk: 0x45 }) && !key_allowed(Key { mods: MOD_SHIFT, vk: 0x45 })
+    assert key_allowed(Key { mods: MOD_CTRL, vk: 0x45 }) && key_allowed(Key { mods: 0, vk: 0x78 })
+    assert !key_allowed(Key { mods: MOD_ALT, vk: 0x73 })
+    assert key_label(Key { mods: MOD_CTRL | MOD_SHIFT, vk: 0x45 }, "E") == "Ctrl + Shift + E"
+}
+
+test "choosing a swap key, cancelling and removing it" {
+    let s = desk()
+    let f9 = Key { mods: 0, vk: 0x78 }
+    key_captured(mut s, f9)
+    assert s.hotkey.is_none()
+    on(mut s, .CaptureKey)
+    key_captured(mut s, f9)
+    assert s.hotkey == .Some(f9) && !s.capturing
+    on(mut s, .CaptureKey)
+    key_captured(mut s, Key { mods: 0, vk: VK_ESCAPE })
+    assert s.hotkey == .Some(f9)
+    on(mut s, .CaptureKey)
+    key_captured(mut s, Key { mods: 0, vk: 0x45 })
+    assert s.hotkey == .Some(f9) && s.key_note != ""
+    on(mut s, .ToggleTop(0))
+    let back = State.load(s.settings())
+    assert back.hotkey == .Some(f9) && back.top[0] && !back.top[1]
+    on(mut s, .ClearKey)
+    assert s.hotkey.is_none() && State.load(s.settings()).hotkey.is_none()
+}
+
+test "dragging the delay slider writes to Windows once, after it settles" {
+    let s = desk()
+    on(mut s, .HoverDelay(200.0))
+    on(mut s, .Tick)
+    on(mut s, .HoverDelay(350.0))
+    for _ in 0..5u64 { on(mut s, .Tick) }
+    assert s.actions.is_empty()
+    for _ in 0..5u64 { on(mut s, .Tick) }
+    assert s.actions.len() == 2 && s.actions[0] is .Hover && s.actions[1] is .Save && s.hover_ms == 350
 }
 
 test "refreshing keeps Main and Alt in place and hides new title bars" {
     let s = desk()
-    on(mut s, .Swap)
+    s.games.reverse()
     refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: SIDE }])
     assert s.games[0].id == 2 && s.games[1].id == 1
     refresh_games(mut s, [Game { id: 1, rect: BIG }])
@@ -121,6 +212,169 @@ test "the window draws and its buttons work" {
     let w = ui.Scene.open<Msg>(128, 640.0, 540.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Activate { id: ui.key("root").child("layouts").child("side") }, draw, test_on)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("main").child("layouts").child("side") }, draw, test_on)
     assert s.games[1].rect.x == 1280
+}
+
+test "a named layout can be saved, applied, replaced and deleted" {
+    let s = desk()
+    on(mut s, .SaveLayout)
+    assert s.saved.is_empty() && !s.can_save()
+    on(mut s, .NameChanged("  Raid   night "))
+    on(mut s, .SaveLayout)
+    let main = s.games[0].rect
+    assert s.saved.len() == 1 && s.saved[0].name == "Raid night" && s.name == ""
+    on(mut s, .Apply(.SideBySide))
+    on(mut s, .Apply(.Saved(0)))
+    assert s.games[0].rect == main
+    on(mut s, .Apply(.SideBySide))
+    on(mut s, .NameChanged("Raid night"))
+    on(mut s, .SaveLayout)
+    assert s.saved.len() == 1 && s.saved[0].main.w == 1280
+    on(mut s, .DeleteLayout(0))
+    on(mut s, .Tick)
+    assert s.saved.len() == 1 && s.deleting == .Some(0)
+    on(mut s, .DeleteLayout(0))
+    assert s.saved.is_empty()
+}
+
+test "doing something else cancels a delete" {
+    let s = desk()
+    on(mut s, .NameChanged("A"))
+    on(mut s, .SaveLayout)
+    on(mut s, .DeleteLayout(0))
+    on(mut s, .Swap)
+    on(mut s, .DeleteLayout(0))
+    assert s.saved.len() == 1
+}
+
+test "saved layouts survive a save and load" {
+    let s = State {}
+    load_layouts(mut s, "0 0 2560 1440 1614 663 827 636 Full Main, small Alt\nbroken\n0 0 x 1 1 1 1 1 Bad\n-1920 0 1920 1080 0 0 800 600 Left\n")
+    assert s.saved.len() == 2 && s.saved[0].name == "Full Main, small Alt"
+    assert s.saved[0].alt == Rect { x: 1614, y: 663, w: 827, h: 636 } && s.saved[1].main.x == -1920
+    let back = State {}
+    load_layouts(mut back, s.layouts_text())
+    assert back.saved == s.saved
+}
+
+test "the settings page and the menu draw, and their buttons work" {
+    let s = desk()
+    let w = ui.Scene.open<Msg>(256, 640.0, 660.0)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: root.child("main").child("tools").child("settings") }, draw, test_on)
+    assert s.settings_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: root.child("settings").child("list").child("key").child("set") }, draw, test_on)
+    assert s.capturing
+    w.input_with(mut s, .Activate { id: root.child("settings").child("head").child("back") }, draw, test_on)
+    assert !s.settings_open && !s.capturing
+    open_menu(mut s, 0)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: root.child("menu").child("at").child("panel").child("left") }, draw, test_on)
+    assert s.games[0].rect == Rect { x: 0, y: 0, w: 1280, h: 1440 } && s.menu.is_none()
+}
+
+test "sound settings are left alone until used, then follow Main and Alt" {
+    let s = desk()
+    on(mut s, .Swap)
+    assert s.actions.len() == 2 && !s.settings().contains("volume")
+    s.actions.clear()
+    on(mut s, .ToggleMuteAlt)
+    assert s.mute_alt && s.actions.len() == 2
+    s.actions.clear()
+    on(mut s, .Swap)
+    assert s.actions.len() == 3 && s.actions[2] is .Sound
+}
+
+test "volume changes apply at once, save once and survive a reload" {
+    let s = desk()
+    on(mut s, .Volume { slot: 1, percent: 40.0 })
+    on(mut s, .Volume { slot: 1, percent: 25.0 })
+    assert s.volume[1] == 25 && s.volume[0] == 100 && s.actions.len() == 2
+    s.actions.clear()
+    for _ in 0..10u64 { on(mut s, .Tick) }
+    assert s.actions.len() == 1 && s.actions[0] is .Save
+    on(mut s, .ToggleMuteAlt)
+    let back = State.load(s.settings())
+    assert back.sound && back.mute_alt && back.volume[1] == 25
+    assert State.load("volume 500 -3").volume[0] == 100 && !State.load("").sound
+}
+
+test "identify labels the windows without moving them" {
+    let s = desk()
+    let before = s.games[0].rect
+    on(mut s, .Identify)
+    assert s.actions.len() == 1 && s.actions[0] is .Identify && s.games[0].rect == before
+    let none = State {}
+    on(mut none, .Identify)
+    assert none.actions.is_empty()
+}
+
+test "a refused new swap key gives way to the old one" {
+    let s = desk()
+    let old = Key { mods: MOD_CTRL, vk: 0x51 }
+    let new = Key { mods: MOD_CTRL | MOD_SHIFT, vk: 0x31 }
+    assert key_allowed(new)
+    s.hotkey = .Some(old)
+    on(mut s, .CaptureKey)
+    key_captured(mut s, new)
+    assert s.hotkey == .Some(new) && s.actions[1] is .SetKey && s.actions[2] is .Save
+    assert key_result(mut s, false)
+    assert s.hotkey == .Some(old) && s.key_note != ""
+    assert !key_result(mut s, true) && !s.key_blocked && s.key_note != ""
+    assert !key_result(mut s, false) && s.key_blocked && s.hotkey == .Some(old)
+}
+
+test "hover delay starts at 150 ms and remembers a choice" {
+    let s = State.load("")
+    hover_read(mut s, false, true, 30)
+    assert s.hover_ms == 150 && s.hover_raise
+    hover_read(mut s, true, false, 270)
+    assert s.hover_ms == 270
+    on(mut s, .HoverDelay(400.0))
+    let back = State.load(s.settings())
+    hover_read(mut back, false, false, 30)
+    assert back.hover_ms == 400
+}
+
+test "launching starts only the missing clients, one after the other" {
+    let s = State { monitors: desk().monitors }
+    on(mut s, .Launch)
+    assert s.actions.is_empty()
+    s.game_path = "C:\\Games\\World of Warcraft\\Wow.exe"
+    assert State.load(s.settings()).game_path == s.game_path
+    on(mut s, .Launch)
+    on(mut s, .Launch)
+    assert s.actions.len() == 1 && !s.can_launch()
+    for _ in 0..300u64 { on(mut s, .Tick) }
+    assert s.actions.len() == 2 && s.can_launch()
+    let one = desk()
+    one.game_path = s.game_path
+    on(mut one, .Launch)
+    assert one.actions.is_empty()
+    let _ = one.games.pop()?
+    on(mut one, .Launch)
+    for _ in 0..300u64 { on(mut one, .Tick) }
+    assert one.actions.len() == 1
+}
+
+test "three monitors, one of them left of the primary" {
+    let left = Rect { x: -1920, y: 0, w: 1920, h: 1080 }
+    let s = desk()
+    s.monitors.push(Monitor { full: left, work: left, primary: false })
+    on(mut s, .ToggleMonitor(2))
+    on(mut s, .Apply(.PerMonitor))
+    assert s.games[0].rect == BIG && s.games[1].rect == left
+    on(mut s, .ToggleMonitor(0))
+    assert s.active().len() == 3 && s.bounds() == Rect { x: -1920, y: 0, w: 6400, h: 1440 }
+    for i in 0..2u64 { assert s.on_map(s.games[i].rect) is .Some(_) }
+    open_menu(mut s, 1)
+    on(mut s, .Choose(.NextMonitor))
+    assert s.games[1].rect.overlap(BIG) == s.games[1].rect
+    let back = State.load(s.settings())
+    assert back.extra == s.extra
 }

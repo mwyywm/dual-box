@@ -6,6 +6,10 @@ pub const MAP_X: f32 = 20.0
 pub const MAP_Y: f32 = 20.0
 pub const MAP_W: f32 = 600.0
 pub const MAP_H: f32 = 260.0
+const HOVER_DEFAULT: i64 = 150
+/// Ticks between starting two games, and before the button can be used again.
+const LAUNCH_GAP: u64 = 60
+const LAUNCH_REST: u64 = 200
 const SNAP_PT: f32 = 8.0
 const MIN_W: i64 = 400
 const MIN_H: i64 = 300
@@ -34,11 +38,12 @@ pub struct Game {
     pub rect: Rect
     pub titled: bool = true
     pub minimized: bool = false
+    pub top: bool = false
     pub before_full: Option<Rect> = .None
 }
 
 @derive(Copy, Eq)
-pub enum Layout { SideBySide, Stacked, MainAndAlt, PerMonitor, LastUsed }
+pub enum Layout { SideBySide, PerMonitor, LastUsed, Saved(u64) }
 
 @derive(Copy, Eq)
 pub enum Grip { Move, Resize }
@@ -53,8 +58,43 @@ pub struct Drag { slot: u64, grip: Grip, from: Rect, now: Rect }
 pub enum Action {
     Place { id: i64, rect: Rect }
     Title { id: i64, show: bool }
+    Top { id: i64, on: bool }
+    /// Writes the hover settings to Windows.
+    Hover
+    /// Starts listening for a new swap key.
+    CaptureKey
+    /// Registers `hotkey`, or clears it.
+    SetKey
+    /// Starts the game once.
+    Launch
+    ChooseGame
+    /// Sets both games' volumes in the Windows mixer.
+    Sound
+    /// Shows each window's number and name on top of it for a moment.
+    Identify
     Save
+    SaveLayouts
 }
+
+/// A layout the player named and saved.
+@derive(Eq)
+pub struct SavedLayout { pub name: str, pub main: Rect, pub alt: Rect }
+
+/// Windows `MOD_*` flags and a virtual key code.
+@derive(Copy, Eq)
+pub struct Key { pub mods: i64, pub vk: i64 }
+
+const MOD_ALT: i64 = 1
+const MOD_CTRL: i64 = 2
+const MOD_SHIFT: i64 = 4
+const VK_ESCAPE: i64 = 27
+
+/// The right-click menu, opened for one window at a point in the tool.
+@derive(Copy, Eq)
+pub struct Menu { pub slot: u64, pub x: f32, pub y: f32 }
+
+@derive(Copy, Eq)
+pub enum Pick { Full, LeftHalf, RightHalf, NextMonitor, OnTop, SwapPlaces }
 
 /// `games[0]` is Main and `games[1]` is Alt.
 pub struct State {
@@ -63,7 +103,46 @@ pub struct State {
     /// Bounds of the extra monitors that are switched on. The primary one always is.
     pub extra: Vec<Rect> = []
     pub last: Vec<Rect> = []
+    pub saved: Vec<SavedLayout> = []
+    /// Text in the "Layout name" box.
+    pub name: str = ""
+    /// The saved layout waiting for a second click on its Delete button.
+    pub deleting: Option<u64> = .None
     pub hide_titles: bool = false
+    /// Whether Main and Alt stay above other windows.
+    pub top: [bool; 2] = [false, false]
+    pub menu: Option<Menu> = .None
+    /// Dual Box leaves the volumes alone until one of the sound settings is used.
+    pub sound: bool = false
+    pub mute_alt: bool = false
+    /// Percent, for Main and Alt.
+    pub volume: [i64; 2] = [100, 100]
+    /// Ticks left before a volume change is saved, so a drag saves once.
+    pub save_wait: u64 = 0
+    pub settings_open: bool = false
+    pub hotkey: Option<Key> = .None
+    pub key_name: str = ""
+    pub key_note: str = ""
+    /// The key to go back to if Windows refuses a new one.
+    pub key_before: Option<Key> = .None
+    pub key_changing: bool = false
+    /// The saved key is held by another program; it is tried again now and then.
+    pub key_blocked: bool = false
+    /// Full path of Wow.exe.
+    pub game_path: str = ""
+    pub launch_failed: bool = false
+    /// Games still to start, and ticks until the next step.
+    pub launch_left: u64 = 0
+    pub launch_wait: u64 = 0
+    pub capturing: bool = false
+    /// Windows' own hover-to-focus option; read from Windows, never from our file.
+    pub hover: bool = false
+    pub hover_raise: bool = false
+    pub hover_ms: i64 = HOVER_DEFAULT
+    /// The delay picked in Dual Box, if any.
+    pub hover_choice: Option<i64> = .None
+    /// Ticks left before a slider change is written, so a drag writes once.
+    pub hover_wait: u64 = 0
     pub drag: Option<Drag> = .None
     pub found: u64 = 0
     pub blocked: bool = false
@@ -72,11 +151,27 @@ pub struct State {
     pub actions: Vec<Action> = []
 }
 
-@derive(Copy)
 pub enum Msg {
     Tick
     Apply(Layout)
+    NameChanged(str)
+    SaveLayout
+    DeleteLayout(u64)
     Swap
+    Identify
+    Launch
+    ChooseGame
+    CloseMenu
+    Choose(Pick)
+    ShowSettings(bool)
+    ToggleTop(u64)
+    CaptureKey
+    ClearKey
+    ToggleMuteAlt
+    Volume { slot: u64, percent: f32 }
+    ToggleHover
+    ToggleHoverRaise
+    HoverDelay(f32)
     ToggleTitles
     ToggleMonitor(u64)
     Dragged { slot: u64, grip: Grip, phase: Phase, dx: f32, dy: f32 }
@@ -140,17 +235,9 @@ pub fn State.layout(s: State, l: Layout) -> Vec<Rect> {
             let half = a.w / 2
             [Rect { x: a.x, y: a.y, w: half, h: a.h }, Rect { x: a.x + half, y: a.y, w: a.w - half, h: a.h }]
         }
-        .Stacked => {
-            let half = a.h / 2
-            [Rect { x: a.x, y: a.y, w: a.w, h: half }, Rect { x: a.x, y: a.y + half, w: a.w, h: a.h - half }]
-        }
-        .MainAndAlt => {
-            let main = a.w * 2 / 3
-            let alt = a.w - main
-            [Rect { x: a.x, y: a.y, w: main, h: a.h }, Rect { x: a.x + main, y: a.y, w: alt, h: std.num.min(alt * 9 / 16, a.h) }]
-        }
         .PerMonitor => if on.len() < 2 { [] } else { [a, on[1].work] }
         .LastUsed => s.last.clone()
+        .Saved(i) => if i < s.saved.len() { [s.saved[i].main, s.saved[i].alt] } else { [] }
     }
 }
 
@@ -186,22 +273,6 @@ pub fn toggle_full(mut s: State, slot: u64) {
     }
 }
 
-/// A right-click at a point in the tool's window. Alt is drawn on top, so it's tried first.
-pub fn right_click(mut s: State, x: f32, y: f32) {
-    let slot = s.games.len()
-    while slot > 0 {
-        slot -= 1
-        if s.on_map(s.shown(slot)) is .Some(r) {
-            let px = x - MAP_X
-            let py = y - MAP_Y
-            if px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3 {
-                toggle_full(mut s, slot)
-                return
-            }
-        }
-    }
-}
-
 /// Takes a fresh list of windows, keeping Main and Alt as they were.
 pub fn refresh_games(mut s: State, seen: Vec<Game>) {
     if s.drag.is_some() { return }
@@ -219,8 +290,14 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
             next.push(g.clone())
         }
     }
+    let changed = next.len() != s.games.len()
+    for i in 0..std.num.min(next.len(), s.games.len()) { if next[i].id != s.games[i].id { changed = true } }
     s.found = seen.len()
     s.games = move next
+    if changed {
+        apply_top(mut s)
+        if s.sound { s.actions.push(.Sound) }
+    }
 }
 
 /// The edge in `edges` closest to `at`, if it's within `reach`.
@@ -274,9 +351,223 @@ fn dragged_rect(s: State, d: Drag, dx: f32, dy: f32) -> Rect {
     }
 }
 
+/// Which window's box is at a point in the tool. Alt is drawn on top, so it's tried first.
+fn State.slot_at(s: State, x: f32, y: f32) -> Option<u64> {
+    let slot = s.games.len()
+    while slot > 0 {
+        slot -= 1
+        if s.on_map(s.shown(slot)) is .Some(r) {
+            let px = x - MAP_X
+            let py = y - MAP_Y
+            if px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3 { return .Some(slot) }
+        }
+    }
+    .None
+}
+
+/// A right-click: opens the menu for the window under it, or closes the one that's open.
+pub fn right_click(mut s: State, x: f32, y: f32) {
+    s.menu = .None
+    if s.settings_open || s.drag.is_some() { return }
+    if s.slot_at(x, y) is .Some(slot) { s.menu = .Some(Menu { slot, x, y }) }
+}
+
+/// The switched-on monitor a window is mostly on.
+fn State.monitor_of(s: State, r: Rect) -> Option<u64> {
+    let on = s.active()
+    let best: Option<u64> = .None
+    let area: i64 = 0
+    for i in 0..on.len() {
+        let o = r.overlap(on[i].full)
+        if o.w * o.h > area { area = o.w * o.h; best = .Some(i) }
+    }
+    best
+}
+
+pub fn State.is_full(s: State, slot: u64) -> bool {
+    let r = s.games[slot].rect
+    if s.monitor_of(r) is .Some(i) { s.active()[i].full == r } else { false }
+}
+
+/// Whether "Full screen" or "Restore size" has something to do.
+pub fn State.can_full(s: State, slot: u64) -> bool {
+    !s.is_full(slot) || s.games[slot].before_full.is_some()
+}
+
+/// Queues the always-on-top changes. Alt goes last, so it ends up above Main when both are on.
+fn apply_top(mut s: State) {
+    for i in 0..s.games.len() {
+        if s.games[i].top != s.top[i] {
+            s.games[i].top = s.top[i]
+            s.actions.push(.Top { id: s.games[i].id, on: s.top[i] })
+        }
+    }
+}
+
+fn toggle_top(mut s: State, slot: u64) {
+    if slot > 1 { return }
+    s.top[slot] = !s.top[slot]
+    apply_top(mut s)
+    s.actions.push(.Save)
+}
+
+/// Main and Alt trade places. The names, sizes and always-on-top choices belong to the places,
+/// so the window that moves into the big spot becomes Main.
+fn swap_places(mut s: State) {
+    if s.games.len() != 2 || s.drag.is_some() { return }
+    let a = s.games[0].rect
+    let b = s.games[1].rect
+    let a_back = s.games[0].before_full
+    let b_back = s.games[1].before_full
+    s.games.reverse()
+    place(mut s, 0, a)
+    place(mut s, 1, b)
+    s.games[0].before_full = a_back
+    s.games[1].before_full = b_back
+    apply_top(mut s)
+    if s.sound { s.actions.push(.Sound) }
+}
+
+fn choose(mut s: State, slot: u64, p: Pick) {
+    if slot >= s.games.len() { return }
+    match p {
+        .Full => toggle_full(mut s, slot)
+        .OnTop => toggle_top(mut s, slot)
+        .SwapPlaces => swap_places(mut s)
+        .LeftHalf | .RightHalf => {
+            let on = s.active()
+            let .Some(i) = s.monitor_of(s.games[slot].rect) else { return }
+            let a = on[i].work
+            let half = a.w / 2
+            let r = if p is .LeftHalf { Rect { w: half, ..a } } else { Rect { x: a.x + half, w: a.w - half, ..a } }
+            s.games[slot].before_full = .None
+            place(mut s, slot, r)
+        }
+        .NextMonitor => {
+            let on = s.active()
+            let r = s.games[slot].rect
+            let .Some(i) = s.monitor_of(r) else { return }
+            let from = on[i].full
+            let to = on[(i + 1) % on.len()].full
+            let w = std.num.min(r.w, to.w)
+            let h = std.num.min(r.h, to.h)
+            let x = std.num.max(std.num.min(to.x + r.x - from.x, to.right() - w), to.x)
+            let y = std.num.max(std.num.min(to.y + r.y - from.y, to.bottom() - h), to.y)
+            s.games[slot].before_full = .None
+            place(mut s, slot, Rect { x, y, w, h })
+        }
+    }
+    if !(p is .OnTop) { remember(mut s) }
+}
+
+/// A swap key works everywhere in Windows, so keys you type with need Ctrl or Alt.
+pub fn key_allowed(k: Key) -> bool {
+    if k.vk <= 0 || k.vk > 254 { return false }
+    if k.vk == 0x73 && (k.mods & MOD_ALT) != 0 { return false } // Alt+F4
+    if (k.mods & (MOD_ALT | MOD_CTRL)) != 0 { return true }
+    let function_key = k.vk >= 0x70 && k.vk <= 0x87
+    function_key || k.vk == 0x13 || k.vk == 0x91 || k.vk == 0x2D // Pause, Scroll Lock, Insert
+}
+
+/// The key pressed after "Set key". Escape keeps the old one.
+pub fn key_captured(mut s: State, k: Key) {
+    if !s.capturing { return }
+    s.capturing = false
+    if k.vk != VK_ESCAPE {
+        if key_allowed(k) {
+            s.key_before = s.hotkey
+            s.key_changing = true
+            s.hotkey = .Some(k)
+        } else { s.key_note = "Use F1 to F24, or combine a key with Ctrl or Alt." }
+    }
+    s.actions.push(.SetKey)
+    s.actions.push(.Save)
+}
+
+/// Whether "Launch WoW" has something to do and isn't already busy.
+pub fn State.can_launch(s: State) -> bool { s.games.len() < 2 && s.launch_wait == 0 && s.game_path != "" }
+
+fn launch_next(mut s: State) {
+    if s.launch_left == 0 { return }
+    s.launch_left -= 1
+    s.launch_wait = if s.launch_left > 0 { LAUNCH_GAP } else { LAUNCH_REST }
+    s.actions.push(.Launch)
+}
+
+/// What Windows said about a swap key. A refused new key gives way to the old one, and the
+/// answer is `true` when that old key should be registered again.
+pub fn key_result(mut s: State, ok: bool) -> bool {
+    let changing = s.key_changing
+    s.key_changing = false
+    s.key_blocked = false
+    if ok || s.hotkey.is_none() { return false }
+    if !changing { s.key_blocked = true; return false }
+    s.key_note = "${s.key_name} is already used by another program. Close that program, or choose another key."
+    s.hotkey = s.key_before
+    s.hotkey.is_some()
+}
+
+/// Takes in Windows' hover settings. While hovering is off, the delay shown is the one it will use.
+pub fn hover_read(mut s: State, on: bool, raise: bool, ms: i64) {
+    s.hover = on
+    s.hover_raise = raise
+    s.hover_ms = if on { ms } else { s.hover_choice ?? HOVER_DEFAULT }
+}
+
+/// "Ctrl + Shift + X", given the name of the main key.
+pub fn key_label(k: Key, name: str) -> str {
+    let out = ""
+    if (k.mods & MOD_CTRL) != 0 { out.push("Ctrl + ") }
+    if (k.mods & MOD_ALT) != 0 { out.push("Alt + ") }
+    if (k.mods & MOD_SHIFT) != 0 { out.push("Shift + ") }
+    out.push(name)
+    out
+}
+
+/// Whether "Save layout" has both a name and two windows to work with.
+pub fn State.can_save(s: State) -> bool { s.games.len() == 2 && !clean_name(s.name).is_empty() }
+
+/// One line, single spaces: the name is stored at the end of a line of text.
+fn clean_name(name: str) -> str {
+    let out = ""
+    for word in name.replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// Saves where both windows are now, replacing a layout with the same name.
+fn save_layout(mut s: State) {
+    if !s.can_save() { return }
+    let new = SavedLayout { name: clean_name(s.name), main: s.games[0].rect, alt: s.games[1].rect }
+    let at = s.saved.len()
+    for i in 0..s.saved.len() { if s.saved[i].name == new.name { at = i } }
+    if at < s.saved.len() { s.saved[at] = move new } else { s.saved.push(move new) }
+    s.name = ""
+    s.actions.push(.SaveLayouts)
+}
+
 pub fn on(mut s: State, msg: Msg) {
+    let deleting = s.deleting
+    let menu = s.menu
+    if !(msg is .Tick) { s.deleting = .None; s.menu = .None }
     match msg {
-        .Tick => {}
+        .Tick => {
+            if s.hover_wait > 0 {
+                s.hover_wait -= 1
+                if s.hover_wait == 0 { s.actions.push(.Hover) }
+            }
+            if s.launch_wait > 0 {
+                s.launch_wait -= 1
+                if s.launch_wait == 0 && s.launch_left > 0 { launch_next(mut s) }
+            }
+            if s.save_wait > 0 {
+                s.save_wait -= 1
+                if s.save_wait == 0 { s.actions.push(.Save) }
+            }
+        }
         .Apply(l) => {
             let rects = s.layout(l)
             for i in 0..std.num.min(rects.len(), s.games.len()) {
@@ -285,7 +576,62 @@ pub fn on(mut s: State, msg: Msg) {
             }
             remember(mut s)
         }
-        .Swap => if s.games.len() == 2 { s.games.reverse() }
+        .NameChanged(text) => s.name = text.clone()
+        .SaveLayout => save_layout(mut s)
+        .DeleteLayout(i) => if i < s.saved.len() {
+            if deleting == .Some(i) {
+                let _ = try s.saved.remove(i)
+                s.actions.push(.SaveLayouts)
+            } else { s.deleting = .Some(i) }
+        }
+        .Swap => swap_places(mut s)
+        .Identify => if !s.games.is_empty() { s.actions.push(.Identify) }
+        .Launch => if s.can_launch() {
+            s.launch_left = 2 - s.games.len()
+            s.launch_failed = false
+            launch_next(mut s)
+        }
+        .ChooseGame => s.actions.push(.ChooseGame)
+        .CloseMenu => {}
+        .Choose(p) => if menu is .Some(m) { choose(mut s, m.slot, p) }
+        .ShowSettings(open) => {
+            s.settings_open = open
+            if s.capturing { s.capturing = false; s.actions.push(.SetKey) }
+        }
+        .ToggleTop(slot) => toggle_top(mut s, slot)
+        .CaptureKey => {
+            s.capturing = true
+            s.key_note = ""
+            s.actions.push(.CaptureKey)
+        }
+        .ClearKey => {
+            s.capturing = false
+            s.hotkey = .None
+            s.key_blocked = false
+            s.key_note = ""
+            s.actions.push(.SetKey)
+            s.actions.push(.Save)
+        }
+        .ToggleMuteAlt => {
+            s.mute_alt = !s.mute_alt
+            s.sound = true
+            s.actions.push(.Sound)
+            s.actions.push(.Save)
+        }
+        .Volume { slot, percent } => if slot < 2 {
+            s.volume[slot] = std.num.clamp(percent.to_i64(), 0, 100)
+            s.sound = true
+            s.save_wait = 6
+            s.actions.push(.Sound)
+        }
+        .ToggleHover => { s.hover = !s.hover; s.actions.push(.Hover) }
+        .ToggleHoverRaise => { s.hover_raise = !s.hover_raise; s.actions.push(.Hover) }
+        .HoverDelay(ms) => {
+            s.hover_ms = ms.to_i64()
+            s.hover_choice = .Some(s.hover_ms)
+            s.hover_wait = 6
+            s.save_wait = 6
+        }
         .ToggleTitles => {
             s.hide_titles = !s.hide_titles
             for g in s.games {
@@ -323,12 +669,19 @@ pub fn on(mut s: State, msg: Msg) {
     }
 }
 
-// ---- Settings file ----
+// ---- Settings files ----
 
 fn rect_line(name: str, r: Rect) -> str { "$name ${r.x} ${r.y} ${r.w} ${r.h}\n" }
 
 pub fn State.settings(s: State) -> str {
     let out = if s.hide_titles { "hide_titles\n" } else { "" }
+    if s.top[0] { out.push("top_main\n") }
+    if s.top[1] { out.push("top_alt\n") }
+    if s.hotkey is .Some(k) { out.push("swap_key ${k.mods} ${k.vk}\n") }
+    if s.hover_choice is .Some(ms) { out.push("hover_delay $ms\n") }
+    if s.game_path != "" { out.push("game ${s.game_path}\n") }
+    if s.sound { out.push("volume ${s.volume[0]} ${s.volume[1]}\n") }
+    if s.mute_alt { out.push("mute_alt\n") }
     for r in s.extra { out.push(rect_line("monitor", r)) }
     for r in s.last { out.push(rect_line("window", r)) }
     out
@@ -340,6 +693,21 @@ pub fn State.load(text: str) -> State {
     for line in text.lines() {
         let p = line.trim().split(" ")
         if p[0] == "hide_titles" { s.hide_titles = true }
+        if p[0] == "top_main" { s.top[0] = true }
+        if p[0] == "top_alt" { s.top[1] = true }
+        if p[0] == "hover_delay" && p.len() == 2 {
+            s.hover_choice = .Some(std.num.clamp(std.num.parse_i64(p[1]) ?? HOVER_DEFAULT, 0, 1000))
+        }
+        if line.starts_with("game ") { s.game_path = line.replace("game ", "").trim() }
+        if p[0] == "mute_alt" { s.mute_alt = true; s.sound = true }
+        if p[0] == "volume" && p.len() == 3 {
+            for i in 0..2u64 { s.volume[i] = std.num.clamp(std.num.parse_i64(p[i + 1]) ?? 100, 0, 100) }
+            s.sound = true
+        }
+        if p[0] == "swap_key" && p.len() == 3 {
+            let k = Key { mods: std.num.parse_i64(p[1]) ?? 0, vk: std.num.parse_i64(p[2]) ?? 0 }
+            if key_allowed(k) { s.hotkey = .Some(k) }
+        }
         if p.len() == 5 {
             let r = Rect {
                 x: std.num.parse_i64(p[1]) ?? 0, y: std.num.parse_i64(p[2]) ?? 0
@@ -352,4 +720,33 @@ pub fn State.load(text: str) -> State {
         }
     }
     s
+}
+
+/// One layout per line: Main's x, y, width and height, then Alt's, then the name.
+pub fn State.layouts_text(s: State) -> str {
+    let out = ""
+    for l in s.saved {
+        let m = l.main
+        let a = l.alt
+        out.push("${m.x} ${m.y} ${m.w} ${m.h} ${a.x} ${a.y} ${a.w} ${a.h} ${l.name}\n")
+    }
+    out
+}
+
+/// Reads saved layouts, skipping any line it doesn't understand.
+pub fn load_layouts(mut s: State, text: str) {
+    for line in text.lines() {
+        let p = line.trim().split(" ")
+        if p.len() < 9 { continue }
+        let n: Vec<i64> = []
+        for i in 0..8u64 { if (try std.num.parse_i64(p[i])).ok() is .Some(x) { n.push(x) } }
+        if n.len() < 8 || n[2] <= 0 || n[3] <= 0 || n[6] <= 0 || n[7] <= 0 { continue }
+        let name = ""
+        for i in 8..p.len() { name.push(p[i]); name.push(" ") }
+        s.saved.push(SavedLayout {
+            name: clean_name(name)
+            main: Rect { x: n[0], y: n[1], w: n[2], h: n[3] }
+            alt: Rect { x: n[4], y: n[5], w: n[6], h: n[7] }
+        })
+    }
 }

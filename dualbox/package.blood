@@ -7,8 +7,8 @@ Package {
         symbols: ["dualbox_*"]
         windows: Link {
             c_sources: ["win.c"]
-            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra"]
-            libs: ["user32", "dwmapi", "comctl32"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["user32", "dwmapi", "comctl32", "ole32", "gdi32", "shell32", "comdlg32", "advapi32"]
         }
     }
 }

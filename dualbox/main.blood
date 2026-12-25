@@ -7,12 +7,33 @@ pub extern service Win {
     fn windows(exe: [u8], mut out: [i64]) -> i32 = "dualbox_windows"
     fn place(id: i64, x: i64, y: i64, w: i64, h: i64) -> i32 = "dualbox_place"
     fn set_title(id: i64, show: i32) -> i32 = "dualbox_set_title"
+    fn set_top(id: i64, on: i32) -> i32 = "dualbox_set_top"
+    fn volume(id: i64) -> i64 = "dualbox_volume"
+    fn set_volume(id: i64, percent: i64, mute: i32) = "dualbox_set_volume"
+    fn launch(path: [u8]) -> i32 = "dualbox_launch"
+    fn find_game(mut out: [u8]) -> i32 = "dualbox_find_game"
+    fn choose_game(mut out: [u8]) -> i32 = "dualbox_choose_game"
+    fn identify(id: i64, slot: i64, name: [u8]) -> i32 = "dualbox_identify"
+    fn hover(mut out: [i64]) -> i32 = "dualbox_hover"
+    fn set_hover(on: i32, raise: i32, ms: i64) -> i32 = "dualbox_set_hover"
     fn right_click(mut out: [i64]) -> i32 = "dualbox_right_click"
+    fn capture_key() = "dualbox_capture_key"
+    fn captured_key(mut out: [i64]) -> i32 = "dualbox_captured_key"
+    fn set_hotkey(mods: i64, vk: i64) -> i32 = "dualbox_set_hotkey"
+    fn swap_pressed() -> i32 = "dualbox_swap_pressed"
+    fn key_name(vk: i64, mut out: [u8]) -> i32 = "dualbox_key_name"
 }
 
+const WIN_W: f32 = 640.0
+const WIN_H: f32 = 860.0
+const MENU_W: f32 = 210.0
 const NAMES: [str; 2] = ["Main", "Alt"]
-/// The window list is read every fifth tick; right-clicks on every one.
-const SCAN_EVERY: u64 = 5
+const TICK_MS: i64 = 50
+/// The window list is read on every tenth tick; clicks and keys on every one.
+const SCAN_EVERY: u64 = 10
+/// Volumes are checked every two seconds: a game opens its sound after its window.
+const SOUND_EVERY: u64 = 40
+const KEY_EVERY: u64 = 100
 
 fn phase_of(k: ui.DragKind) -> Phase {
     match k { .Start => .Start, .Move => .Move, .End => .End, .Cancel => .Cancel }
@@ -20,6 +41,8 @@ fn phase_of(k: ui.DragKind) -> Phase {
 
 fn status(s: State) -> str {
     if s.blocked { return "Windows blocked the change. If WoW runs as administrator, run this tool that way too." }
+    if s.launch_failed { return "WoW could not be started. Check the program under Settings." }
+    if s.launch_wait > 0 && s.games.len() < 2 { return "Starting WoW..." }
     if s.unsaved { return "Your settings could not be saved." }
     match s.games.len() {
         0 => "No Wow.exe window found. Start the game in windowed mode."
@@ -27,6 +50,12 @@ fn status(s: State) -> str {
         _ => if s.found > 2 { "${s.found} WoW windows found. Using the first two." } else { "Both WoW windows found." }
     }
 }
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, move msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { disabled: !enabled }, .Dark, move msg)
+}
+
+// ---- Main page ----
 
 fn draw_game(s: State, slot: u64, mut v: ui.View<Msg>) {
     let r = s.shown(slot)
@@ -41,8 +70,9 @@ fn draw_game(s: State, slot: u64, mut v: ui.View<Msg>) {
         })
         v.col("box", ui.Box { w: .Fixed(m.2), h: .Fixed(m.3), style: st }) { mut v =>
             v.on_drag { ev => .Some(.Dragged { slot, grip: .Move, phase: phase_of(ev.kind), dx: ev.dx, dy: ev.dy }) }
-            v.label(name)
+            v.label("${slot + 1}  $name")
             v.label("${r.w} x ${r.h}")
+            if s.top[slot] { v.label("On top") }
         }
         let corner = ui.Insets { left: std.num.max(m.2 - 16.0, 0.0), top: std.num.max(m.3 - 16.0, 0.0) }
         v.stack("corner", ui.Box { w: .Fixed(m.2), h: .Fixed(m.3), pad: corner }) { mut v =>
@@ -52,43 +82,103 @@ fn draw_game(s: State, slot: u64, mut v: ui.View<Msg>) {
     }
 }
 
-fn layout_button(mut v: ui.View<Msg>, key: str, label: str, l: Layout, enabled: bool) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { disabled: !enabled }, .Dark, .Apply(l))
-}
-
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+fn draw_map(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(MAP_X) })
-    let muted = v.style(ui.Style { color: .Some(t.muted) })
-    let any = !s.games.is_empty()
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.stack("map", ui.Box { w: .Fixed(MAP_W), h: .Fixed(MAP_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            let screen = v.style(ui.Style { bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0 })
-            for i in 0..s.monitors.len() {
-                let full = s.monitors[i].full
-                if s.monitors[i].primary || s.extra.contains(full) {
-                    if s.on_map(full) is .Some(m) {
-                        v.stack("screen${i}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: m.0, top: m.1 } }) { mut v =>
-                            v.rect("face", ui.Box { w: .Fixed(m.2), h: .Fixed(m.3), style: screen })
-                        }
+    v.stack("map", ui.Box { w: .Fixed(MAP_W), h: .Fixed(MAP_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let screen = v.style(ui.Style { bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0 })
+        for i in 0..s.monitors.len() {
+            let full = s.monitors[i].full
+            if s.monitors[i].primary || s.extra.contains(full) {
+                if s.on_map(full) is .Some(m) {
+                    v.stack("screen${i}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: m.0, top: m.1 } }) { mut v =>
+                        v.rect("face", ui.Box { w: .Fixed(m.2), h: .Fixed(m.3), style: screen })
                     }
                 }
             }
-            for slot in 0..s.games.len() { draw_game(s, slot, mut v) }
         }
-        v.text("status", status(s), ui.StyleId.none())
-        v.text("help", "Drag a box to move its window, or its corner to resize. Right-click for full screen.", muted)
-        v.row("layouts", ui.Box { gap: 8.0 }) { mut v =>
-            layout_button(mut v, "side", "Side by side", .SideBySide, any)
-            layout_button(mut v, "stacked", "Stacked", .Stacked, any)
-            layout_button(mut v, "mainalt", "Big Main, small Alt", .MainAndAlt, any)
-            layout_button(mut v, "each", "One per monitor", .PerMonitor, any && s.active().len() > 1)
-            layout_button(mut v, "last", "Last used", .LastUsed, any && !s.last.is_empty())
+        for slot in 0..s.games.len() { draw_game(s, slot, mut v) }
+    }
+}
+
+fn draw_main(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let any = !s.games.is_empty()
+    draw_map(s, mut v)
+    v.text("status", status(s), ui.StyleId.none())
+    v.text("help", "Drag a box to move its window, or its corner to resize. Right-click it for more.", muted)
+    v.row("layouts", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "side", "Side by side", any, .Apply(.SideBySide))
+        button(mut v, "each", "One per monitor", any && s.active().len() > 1, .Apply(.PerMonitor))
+        button(mut v, "last", "Last used", any && !s.last.is_empty(), .Apply(.LastUsed))
+    }
+    v.row("save", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let input = v.style(ui.Style {
+            bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 6.0)
+        })
+        v.field("name", "Layout name", s.name, ui.FieldSpec { w: .Fixed(260.0), style: input }) { move text => .NameChanged(move text) }
+        button(mut v, "save", "Save current layout", s.can_save(), .SaveLayout)
+    }
+    v.scroll("saved", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if s.saved.is_empty() { v.text("none", "No saved layouts yet. Type a name above to save this one.", muted) }
+        for i in 0..s.saved.len() {
+            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v, "apply", s.saved[i].name, any, .Apply(.Saved(i)))
+                let sure = s.deleting == .Some(i)
+                let kind: ui.kit.ButtonKind = if sure { .Primary } else { .Secondary }
+                ui.kit.button(mut v, "delete", if sure { "Click again to delete" } else { "Delete" }, ui.kit.ButtonStyle { kind }, .Dark, .DeleteLayout(i))
+            }
         }
-        v.row("tools", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "swap", "Swap Main and Alt labels", ui.kit.ButtonStyle { disabled: s.games.len() < 2 }, .Dark, .Swap)
+    }
+    ui.kit.divider_h(mut v, "line", .Dark)
+    v.row("tools", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "launch", if s.games.is_empty() { "Launch both WoW clients" } else { "Launch second WoW client" }, s.can_launch(), .Launch)
+        button(mut v, "identify", "Identify", !s.games.is_empty(), .Identify)
+        button(mut v, "swap", "Swap places", s.games.len() == 2, .Swap)
+        v.space()
+        button(mut v, "settings", "Settings", true, .ShowSettings(true))
+    }
+}
+
+// ---- Settings page ----
+
+fn volume_row(s: State, slot: u64, label: str, enabled: bool, mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { color: .Some(ui.Theme.dark().muted) })
+    v.row("volume${slot}", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text("name", label, ui.StyleId.none())
+        v.space()
+        v.text("percent", if enabled { "${s.volume[slot]}%" } else { "Muted" }, muted)
+        let spec = ui.kit.SliderSpec { max: 100.0, step: 1.0, width: 260.0, disabled: !enabled }
+        ui.kit.slider(mut v, "slider", label, s.volume[slot].to_f32(), spec, .Dark) { p => .Volume { slot, percent: p } }
+    }
+}
+
+fn draw_settings(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        v.text("title", "Settings", v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }))
+        v.space()
+        button(mut v, "back", "Back", true, .ShowSettings(false))
+    }
+    if s.blocked || s.unsaved { v.text("problem", status(s), ui.StyleId.none()) }
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        ui.kit.section_heading(mut v, "h1", "Swap Main and Alt", .Dark)
+        v.row("key", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let now = if s.capturing { "Press a key, or Escape to cancel" } else if s.hotkey.is_some() { s.key_name } else { "No key set" }
+            v.text("now", now, ui.StyleId.none())
+            v.space()
+            button(mut v, "set", if s.hotkey.is_some() { "Change key" } else { "Set key" }, !s.capturing, .CaptureKey)
+            button(mut v, "clear", "Remove", s.hotkey.is_some() && !s.capturing, .ClearKey)
         }
-        ui.kit.divider_h(mut v, "line", .Dark)
+        let note = if s.key_note != "" { s.key_note }
+            else if s.key_blocked { "Not working yet: another program is using this key. It will start working when that program closes." }
+            else { "Works while you play. Other programs won't see this key while Dual Box is open." }
+        v.text("keynote", note, muted)
+
+        ui.kit.section_heading(mut v, "h2", "Windows", .Dark)
+        ui.kit.switch(mut v, "top0", "Keep Main always on top", s.top[0], .ToggleTop(0), .Dark)
+        ui.kit.switch(mut v, "top1", "Keep Alt always on top", s.top[1], .ToggleTop(1), .Dark)
         ui.kit.switch(mut v, "titles", "Hide title bars", s.hide_titles, .ToggleTitles, .Dark)
         for i in 0..s.monitors.len() {
             let m = s.monitors[i].full
@@ -96,8 +186,92 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 ui.kit.switch(mut v, "monitor${i}", "Also use the ${m.w} x ${m.h} monitor", s.extra.contains(m), .ToggleMonitor(i), .Dark)
             }
         }
+
+        ui.kit.section_heading(mut v, "h4", "Sound", .Dark)
+        ui.kit.switch(mut v, "mute", "Only play sound on Main", s.mute_alt, .ToggleMuteAlt, .Dark)
+        volume_row(s, 0, "Volume on Main client", true, mut v)
+        volume_row(s, 1, "Volume on Alt client", !s.mute_alt, mut v)
+
+        ui.kit.section_heading(mut v, "h3", "Hover to focus", .Dark)
+        ui.kit.switch(mut v, "hover", "Focus a window when the mouse is over it", s.hover, .ToggleHover, .Dark)
+        ui.kit.switch(mut v, "raise", "Also raise it above other windows", s.hover_raise, .ToggleHoverRaise, .Dark)
+        v.row("delay", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("name", "Wait before focusing", ui.StyleId.none())
+            v.space()
+            v.text("ms", "${s.hover_ms} ms", muted)
+            ui.kit.slider(mut v, "slider", "Wait before focusing", s.hover_ms.to_f32(), ui.kit.SliderSpec { max: 1000.0, step: 10.0, width: 260.0 }, .Dark) { ms => .HoverDelay(ms) }
+        }
+        v.text("raisenote", "Raising can hide a small window behind a big one. Leave it off if your windows overlap.", muted)
+        v.text("hovernote", "These are Windows settings: they affect every program and stay after you close Dual Box.", muted)
+
+        ui.kit.section_heading(mut v, "h5", "WoW program", .Dark)
+        v.row("game", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("path", if s.game_path == "" { "Not found" } else { s.game_path }, muted)
+            v.space()
+            button(mut v, "choose", "Choose", true, .ChooseGame)
+        }
     }
 }
+
+// ---- Right-click menu ----
+
+fn menu_item(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, p: Pick) {
+    let t = ui.Theme.dark()
+    let base = ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 4.0, bg: .Some(ui.Color.clear()) }
+    if enabled {
+        let st = v.style(ui.Style { hover_bg: .Some(t.border), pressed_bg: .Some(t.border), ..base })
+        v.button_box(key, label, .Fill, .Fixed(30.0), st, .Choose(p))
+    } else {
+        v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, style: v.style(base) }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text("label", label, v.style(ui.Style { color: .Some(t.subtle) }))
+        }
+    }
+}
+
+fn draw_menu(s: State, m: Menu, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CloseMenu)
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.CloseMenu)
+        v.decorative()
+        let at = ui.Insets { left: std.num.min(m.x, WIN_W - MENU_W - 10.0), top: m.y }
+        v.stack("at", ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
+            let panel = v.style(ui.Style {
+                bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(5.0)
+                overlay: true, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.4
+            })
+            v.col("panel", ui.Box { w: .Fixed(MENU_W), style: panel }) { mut v =>
+                let name = NAMES[m.slot]
+                v.row("head", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+                    ui.kit.section_heading(mut v, "name", "$name window", .Dark)
+                }
+                menu_item(mut v, "full", if s.is_full(m.slot) { "Restore size" } else { "Full screen" }, s.can_full(m.slot), .Full)
+                menu_item(mut v, "left", "Left half", true, .LeftHalf)
+                menu_item(mut v, "right", "Right half", true, .RightHalf)
+                menu_item(mut v, "next", "Move to next monitor", s.active().len() > 1, .NextMonitor)
+                ui.kit.divider_h(mut v, "line", .Dark)
+                menu_item(mut v, "top", if s.top[m.slot] { "Stop keeping on top" } else { "Always on top" }, true, .OnTop)
+                menu_item(mut v, "swap", "Swap places with ${NAMES[1 - m.slot]}", s.games.len() == 2, .SwapPlaces)
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(MAP_X) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.settings_open {
+            v.col("settings", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v => draw_settings(s, mut v) }
+        } else {
+            v.col("main", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v => draw_main(s, mut v) }
+        }
+        if s.menu is .Some(m) { if m.slot < s.games.len() { draw_menu(s, m, mut v) } }
+    }
+}
+
+// ---- Talking to Windows ----
 
 fn read_monitors() -> Vec<Monitor> needs { Win } {
     let b: [i64; 72] = [0; 72]
@@ -115,38 +289,97 @@ fn read_monitors() -> Vec<Monitor> needs { Win } {
 }
 
 fn read_games(exe: str) -> Vec<Game> needs { Win } {
-    let b: [i64; 56] = [0; 56]
+    let b: [i64; 64] = [0; 64]
     let n = Win.windows(exe, mut b).to_u64()
     let out: Vec<Game> = []
     for i in 0..n {
-        let o = i * 7
+        let o = i * 8
         out.push(Game {
             id: b[o], rect: Rect { x: b[o + 1], y: b[o + 2], w: b[o + 3], h: b[o + 4] }
-            titled: b[o + 5] != 0, minimized: b[o + 6] != 0
+            titled: b[o + 5] != 0, minimized: b[o + 6] != 0, top: b[o + 7] != 0
         })
     }
     out
 }
 
-/// Runs one message: reads the desktop on a tick, updates the state, then carries out its actions.
-fn step(mut s: State, msg: Msg, exe: str, file: str) needs { Win, std.sys.Fs } {
-    if msg is .Tick {
-        if s.ticks % SCAN_EVERY == 0 && s.drag.is_none() {
-            s.monitors = read_monitors()
-            refresh_games(mut s, read_games(exe))
-        }
-        s.ticks += 1
-        let at: [i64; 2] = [0; 2]
-        if Win.right_click(mut at) == 1 { right_click(mut s, at[0].to_f32() / 100.0, at[1].to_f32() / 100.0) }
+fn read_hover(mut s: State) needs { Win } {
+    let b: [i64; 3] = [0; 3]
+    if Win.hover(mut b) == 1 { hover_read(mut s, b[0] != 0, b[1] != 0, b[2]) }
+}
+
+/// Shows the volumes Windows has now, until Dual Box is asked to manage them.
+fn read_volumes(mut s: State) needs { Win } {
+    if s.sound { return }
+    for i in 0..s.games.len() {
+        let now = Win.volume(s.games[i].id)
+        if now >= 0 { s.volume[i] = now }
     }
+}
+
+fn set_volumes(s: State) needs { Win } {
+    for i in 0..s.games.len() {
+        Win.set_volume(s.games[i].id, s.volume[i], if i == 1 && s.mute_alt { 1 } else { 0 })
+    }
+}
+
+fn set_key(mut s: State) needs { Win } {
+    let .Some(k) = s.hotkey else {
+        let _ = Win.set_hotkey(0, 0)
+        return
+    }
+    let b: [u8; 128] = [0; 128]
+    let n = Win.key_name(k.vk, mut b).to_u64()
+    s.key_name = key_label(k, if n > 0 { std.text.from_utf8_lossy(b[0..n]) } else { "key ${k.vk}" })
+    if key_result(mut s, Win.set_hotkey(k.mods, k.vk) == 1) { set_key(mut s) }
+}
+
+fn write(mut s: State, file: str, text: str) needs { std.sys.Fs } {
+    try { std.sys.write_text(file, text)? } catch { std.sys.IoError { .. } => s.unsaved = true }
+}
+
+fn tick(mut s: State, exe: str) needs { Win } {
+    if s.ticks % SCAN_EVERY == 0 && s.drag.is_none() {
+        s.monitors = read_monitors()
+        refresh_games(mut s, read_games(exe))
+    }
+    if s.sound && s.ticks % SOUND_EVERY == 0 { s.actions.push(.Sound) }
+    s.ticks += 1
+    if s.key_blocked && !s.capturing && s.ticks % KEY_EVERY == 0 { s.actions.push(.SetKey) }
+    let b: [i64; 2] = [0; 2]
+    if Win.right_click(mut b) == 1 { right_click(mut s, b[0].to_f32() / 100.0, b[1].to_f32() / 100.0) }
+    if Win.captured_key(mut b) == 1 { key_captured(mut s, Key { mods: b[0], vk: b[1] }) }
+    if Win.swap_pressed() == 1 { on(mut s, .Swap) }
+}
+
+/// Runs one message: reads the desktop on a tick, updates the state, then carries out its actions.
+fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
+    if msg is .Tick { tick(mut s, exe) }
+    if msg is .ShowSettings(_) { read_hover(mut s); read_volumes(mut s) }
     on(mut s, msg)
     let todo = std.mem.take(mut s.actions)
-    if !todo.is_empty() { s.blocked = false }
+    for a in todo { if !(a is .Sound) { s.blocked = false; s.unsaved = false } }
     for a in todo {
         match a {
             .Place { id, rect } => if Win.place(id, rect.x, rect.y, rect.w, rect.h) == 0 { s.blocked = true }
             .Title { id, show } => if Win.set_title(id, if show { 1 } else { 0 }) == 0 { s.blocked = true }
-            .Save => s.unsaved = try { std.sys.write_text(file, s.settings())?; false } catch { std.sys.IoError { .. } => true }
+            .Top { id, on } => if Win.set_top(id, if on { 1 } else { 0 }) == 0 { s.blocked = true }
+            .Hover => if Win.set_hover(if s.hover { 1 } else { 0 }, if s.hover_raise { 1 } else { 0 }, s.hover_ms) == 0 { s.blocked = true }
+            .CaptureKey => Win.capture_key()
+            .SetKey => set_key(mut s)
+            .Sound => set_volumes(s)
+            .Launch => if Win.launch(s.game_path) == 0 { s.launch_failed = true; s.launch_left = 0; s.launch_wait = 0 }
+            .ChooseGame => {
+                let b: [u8; 2048] = [0; 2048]
+                let n = Win.choose_game(mut b).to_u64()
+                if n > 0 {
+                    s.game_path = std.text.from_utf8_lossy(b[0..n])
+                    s.launch_failed = false
+                    write(mut s, "$dir\\dualbox.txt", s.settings())
+                }
+            }
+            .Identify => for i in 0..s.games.len() { let _ = Win.identify(s.games[i].id, i.to_i64(), NAMES[i]) }
+            .Save => write(mut s, "$dir\\dualbox.txt", s.settings())
+            .SaveLayouts => write(mut s, "$dir\\dualbox-layouts.txt", s.layouts_text())
         }
     }
 }
@@ -155,20 +388,28 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, Win, std.sys.Host } {
         // DUALBOX_EXE points the tool at another program, for testing without the game.
         let exe = std.sys.Env.var("DUALBOX_EXE") ?? "Wow.exe"
-        let file = std.sys.Env.var("DUALBOX_SETTINGS") ?? "${std.sys.Env.var("APPDATA") ?? "."}\\dualbox.txt"
-        let s = State.load(std.sys.Fs.read_text(file) ?? "")
-        let sh = ui.Window.open(640.0, 580.0, "Dual Box", .Dark, .Standard {})
+        // DUALBOX_DIR does the same for the settings folder.
+        let dir = std.sys.Env.var("DUALBOX_DIR") ?? std.sys.Env.var("APPDATA") ?? "."
+        let s = State.load(std.sys.Fs.read_text("$dir\\dualbox.txt") ?? "")
+        load_layouts(mut s, std.sys.Fs.read_text("$dir\\dualbox-layouts.txt") ?? "")
+        if s.game_path == "" {
+            let b: [u8; 2048] = [0; 2048]
+            let n = Win.find_game(mut b).to_u64()
+            if n > 0 { s.game_path = std.text.from_utf8_lossy(b[0..n]) }
+        }
+        s.actions.push(.SetKey)
+        let sh = ui.Window.open(WIN_W, WIN_H, "Dual Box", .Dark, .Standard {})
         if !sh.is_open() { return 2 }
         defer sh.close()
-        let w = ui.Scene.new<Msg>(640.0, 580.0)
+        let w = ui.Scene.new<Msg>(WIN_W, WIN_H)
         ui.dispatch_with(mut w, mut s, .Tick, draw) { mut s, move msg, move cmds =>
-            step(mut s, msg, exe, file)
-            cmds.after(std.time.millis(100), .Tick)
+            step(mut s, msg, exe, dir)
+            cmds.after(std.time.millis(TICK_MS), .Tick)
             move cmds
         }
         sh.run_with(mut w, mut s, 16, draw) { mut s, move msg, move cmds =>
-            step(mut s, msg, exe, file)
-            if msg is .Tick { cmds.after(std.time.millis(100), .Tick) }
+            step(mut s, msg, exe, dir)
+            if msg is .Tick { cmds.after(std.time.millis(TICK_MS), .Tick) }
             move cmds
         }
         0
