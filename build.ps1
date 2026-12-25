@@ -1,4 +1,5 @@
-# Builds Dual Box and gives the program its icon, which Blood can't do yet.
+# Builds Dual Box, then does two things Blood can't do yet: gives the program its icon, and marks it
+# as a window program so that no terminal opens with it.
 #   powershell -ExecutionPolicy Bypass -File build.ps1 [-Out dualbox.exe]
 param([string]$Out = 'dualbox.exe')
 $ErrorActionPreference = 'Stop'
@@ -37,4 +38,13 @@ public static class ExeIcon {
 }
 "@
 [ExeIcon]::Set((Resolve-Path $Out).Path, (Resolve-Path 'app.ico').Path)
-"icon added to $Out"
+
+# The program type is a 16-bit value in the exe's header: 3 is a terminal program, 2 a window one.
+$exe = (Resolve-Path $Out).Path
+$bytes = [IO.File]::ReadAllBytes($exe)
+$pe = [BitConverter]::ToInt32($bytes, 0x3C)
+$type = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or $type -notin 2, 3) { throw "$Out has an unexpected header" }
+$bytes[$pe + 0x5C] = 2
+[IO.File]::WriteAllBytes($exe, $bytes)
+"$Out is ready"
