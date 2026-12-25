@@ -64,3 +64,7 @@ blood build -o dualbox.exe
 
 Before you build, close Dual Box and any WoW client you launched from it. Until then Windows won't let
 you replace `dualbox.exe`.
+
+## License
+
+[MIT](LICENSE)
