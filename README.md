@@ -21,10 +21,22 @@ yourself.
 - **Hover to focus:** focus a window by moving the mouse over it. This is a Windows setting, so it
   affects every program while Dual Box is open. Your old setting is put back when you close it.
 
+## Set up
+
+You need 64-bit Windows 10 or 11 and two WoW game accounts, each with its own game time.
+
+1. Download `dualbox.exe` from the [latest release](https://github.com/mwyywm/dual-box/releases/latest) and put
+   it in any folder. There is nothing to install.
+2. Open it. The app isn't signed, so Windows may warn about an unknown publisher. If you trust it,
+   click **More info**, then **Run anyway**.
+3. If Windows says `VCRUNTIME140.dll` is missing, install the
+   [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) and try again.
+4. In WoW's graphics settings, set the display mode to windowed on both clients.
+
 ## How to use it
 
 1. Open `dualbox.exe`.
-2. Click **Launch both WoW clients** and log in. WoW must run in windowed mode.
+2. Click **Launch both WoW clients** and log in to each account.
 3. Pick a layout, or drag the windows where you want them.
 4. To keep a layout, type a name and click **Save current layout**.
 
@@ -36,10 +48,8 @@ are off until you switch them on there too.
 
 ## Good to know
 
-- Check Blizzard's current rules before you use it. Swap keys only move windows, but
-  [wowboxer.com](https://wowboxer.com/rules/) advises against them. No key is set by default.
-- If a key can't be set, another program is already using it.
-- If Windows says `VCRUNTIME140.dll` is missing, install the Microsoft Visual C++ Redistributable (x64).
+- Keys you type with need Ctrl or Alt, such as Ctrl+Shift+3. If a key still can't be set, Dual Box or
+  another program is already using it.
 - Settings are saved in `%APPDATA%\dualbox.txt` and `%APPDATA%\dualbox-layouts.txt`.
 
 ## Build it yourself
