@@ -1,0 +1,355 @@
+/// Window layouts and app state. Nothing here talks to Windows: `on` records `Action`s and
+/// `main.blood` carries them out.
+namespace dualbox
+
+pub const MAP_X: f32 = 20.0
+pub const MAP_Y: f32 = 20.0
+pub const MAP_W: f32 = 600.0
+pub const MAP_H: f32 = 260.0
+const SNAP_PT: f32 = 8.0
+const MIN_W: i64 = 400
+const MIN_H: i64 = 300
+
+/// Screen pixels.
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+pub fn Rect.right(r: Rect) -> i64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> i64 { r.y + r.h }
+
+/// The shared part of two rectangles; its size is zero when they don't touch.
+pub fn Rect.overlap(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.max(std.num.min(a.right(), b.right()) - x, 0)
+    let h = std.num.max(std.num.min(a.bottom(), b.bottom()) - y, 0)
+    if w == 0 || h == 0 { Rect { x, y, w: 0, h: 0 } } else { Rect { x, y, w, h } }
+}
+
+pub struct Monitor { pub full: Rect, pub work: Rect, pub primary: bool }
+
+/// A game window. `before_full` is where it was before it was made full screen.
+pub struct Game {
+    pub id: i64
+    pub rect: Rect
+    pub titled: bool = true
+    pub minimized: bool = false
+    pub before_full: Option<Rect> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Layout { SideBySide, Stacked, MainAndAlt, PerMonitor, LastUsed }
+
+@derive(Copy, Eq)
+pub enum Grip { Move, Resize }
+
+@derive(Copy, Eq)
+pub enum Phase { Start, Move, End, Cancel }
+
+@derive(Copy)
+pub struct Drag { slot: u64, grip: Grip, from: Rect, now: Rect }
+
+@derive(Copy)
+pub enum Action {
+    Place { id: i64, rect: Rect }
+    Title { id: i64, show: bool }
+    Save
+}
+
+/// `games[0]` is Main and `games[1]` is Alt.
+pub struct State {
+    pub monitors: Vec<Monitor> = []
+    pub games: Vec<Game> = []
+    /// Bounds of the extra monitors that are switched on. The primary one always is.
+    pub extra: Vec<Rect> = []
+    pub last: Vec<Rect> = []
+    pub hide_titles: bool = false
+    pub drag: Option<Drag> = .None
+    pub found: u64 = 0
+    pub blocked: bool = false
+    pub unsaved: bool = false
+    pub ticks: u64 = 0
+    pub actions: Vec<Action> = []
+}
+
+@derive(Copy)
+pub enum Msg {
+    Tick
+    Apply(Layout)
+    Swap
+    ToggleTitles
+    ToggleMonitor(u64)
+    Dragged { slot: u64, grip: Grip, phase: Phase, dx: f32, dy: f32 }
+}
+
+/// Switched-on monitors, primary first.
+pub fn State.active(s: State) -> Vec<Monitor> {
+    let out: Vec<Monitor> = []
+    for m in s.monitors { if m.primary { out.push(m.clone()) } }
+    for m in s.monitors { if !m.primary && s.extra.contains(m.full) { out.push(m.clone()) } }
+    out
+}
+
+/// The smallest rectangle around every switched-on monitor.
+pub fn State.bounds(s: State) -> Rect {
+    let on = s.active()
+    if on.is_empty() { return Rect { x: 0, y: 0, w: 1920, h: 1080 } }
+    let b = on[0].full
+    for m in on {
+        let x = std.num.min(b.x, m.full.x)
+        let y = std.num.min(b.y, m.full.y)
+        b = Rect {
+            x, y
+            w: std.num.max(b.right(), m.full.right()) - x
+            h: std.num.max(b.bottom(), m.full.bottom()) - y
+        }
+    }
+    b
+}
+
+/// Points per screen pixel on the map.
+pub fn State.scale(s: State) -> f32 {
+    let b = s.bounds()
+    std.num.min(MAP_W / b.w.to_f32(), MAP_H / b.h.to_f32())
+}
+
+/// Where a screen rectangle sits on the map as `(x, y, w, h)`, cropped to it.
+pub fn State.on_map(s: State, r: Rect) -> Option<(f32, f32, f32, f32)> {
+    let b = s.bounds()
+    let seen = r.overlap(b)
+    if seen.w == 0 { return .None }
+    let k = s.scale()
+    let left = (MAP_W - b.w.to_f32() * k) / 2.0
+    let top = (MAP_H - b.h.to_f32() * k) / 2.0
+    .Some((left + (seen.x - b.x).to_f32() * k, top + (seen.y - b.y).to_f32() * k, seen.w.to_f32() * k, seen.h.to_f32() * k))
+}
+
+/// The game's rectangle as the map should show it, including a drag in progress.
+pub fn State.shown(s: State, slot: u64) -> Rect {
+    if s.drag is .Some(d) { if d.slot == slot { return d.now } }
+    s.games[slot].rect
+}
+
+/// Main and Alt rectangles for a layout.
+pub fn State.layout(s: State, l: Layout) -> Vec<Rect> {
+    let on = s.active()
+    if on.is_empty() { return [] }
+    let a = on[0].work
+    match l {
+        .SideBySide => {
+            let half = a.w / 2
+            [Rect { x: a.x, y: a.y, w: half, h: a.h }, Rect { x: a.x + half, y: a.y, w: a.w - half, h: a.h }]
+        }
+        .Stacked => {
+            let half = a.h / 2
+            [Rect { x: a.x, y: a.y, w: a.w, h: half }, Rect { x: a.x, y: a.y + half, w: a.w, h: a.h - half }]
+        }
+        .MainAndAlt => {
+            let main = a.w * 2 / 3
+            let alt = a.w - main
+            [Rect { x: a.x, y: a.y, w: main, h: a.h }, Rect { x: a.x + main, y: a.y, w: alt, h: std.num.min(alt * 9 / 16, a.h) }]
+        }
+        .PerMonitor => if on.len() < 2 { [] } else { [a, on[1].work] }
+        .LastUsed => s.last.clone()
+    }
+}
+
+fn place(mut s: State, slot: u64, rect: Rect) {
+    s.games[slot].rect = rect
+    s.games[slot].minimized = false
+    s.actions.push(.Place { id: s.games[slot].id, rect })
+}
+
+/// Remembers where both windows are, for the "Last used" button.
+fn remember(mut s: State) {
+    if s.games.len() == 2 { s.last = [s.games[0].rect, s.games[1].rect] }
+    s.actions.push(.Save)
+}
+
+/// Fills the monitor the window is mostly on, or puts the window back.
+pub fn toggle_full(mut s: State, slot: u64) {
+    let now = s.games[slot].rect
+    let best: Option<Rect> = .None
+    let area: i64 = 0
+    for m in s.active() {
+        let o = now.overlap(m.full)
+        if o.w * o.h > area { area = o.w * o.h; best = .Some(m.full) }
+    }
+    let .Some(full) = best else { return }
+    if now == full {
+        let .Some(back) = s.games[slot].before_full else { return }
+        s.games[slot].before_full = .None
+        place(mut s, slot, back)
+    } else {
+        s.games[slot].before_full = .Some(now)
+        place(mut s, slot, full)
+    }
+}
+
+/// A right-click at a point in the tool's window. Alt is drawn on top, so it's tried first.
+pub fn right_click(mut s: State, x: f32, y: f32) {
+    let slot = s.games.len()
+    while slot > 0 {
+        slot -= 1
+        if s.on_map(s.shown(slot)) is .Some(r) {
+            let px = x - MAP_X
+            let py = y - MAP_Y
+            if px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3 {
+                toggle_full(mut s, slot)
+                return
+            }
+        }
+    }
+}
+
+/// Takes a fresh list of windows, keeping Main and Alt as they were.
+pub fn refresh_games(mut s: State, seen: Vec<Game>) {
+    if s.drag.is_some() { return }
+    let next: Vec<Game> = []
+    for old in s.games {
+        for g in seen {
+            if g.id == old.id { next.push(Game { before_full: old.before_full, ..g.clone() }) }
+        }
+    }
+    for g in seen {
+        let known = false
+        for n in next { if n.id == g.id { known = true } }
+        if !known && next.len() < 2 {
+            if s.hide_titles && g.titled { s.actions.push(.Title { id: g.id, show: false }) }
+            next.push(g.clone())
+        }
+    }
+    s.found = seen.len()
+    s.games = move next
+}
+
+/// The edge in `edges` closest to `at`, if it's within `reach`.
+fn snap(at: i64, edges: Vec<i64>, reach: i64) -> i64 {
+    let best = at
+    let gap = reach + 1
+    for e in edges {
+        let d = if e > at { e - at } else { at - e }
+        if d < gap { gap = d; best = e }
+    }
+    best
+}
+
+fn dragged_rect(s: State, d: Drag, dx: f32, dy: f32) -> Rect {
+    let k = s.scale()
+    let reach = (SNAP_PT / k).to_i64()
+    let b = s.bounds()
+    let xs: Vec<i64> = []
+    let ys: Vec<i64> = []
+    for m in s.active() {
+        xs.push(m.full.x); xs.push(m.full.right())
+        ys.push(m.full.y); ys.push(m.full.bottom())
+    }
+    for i in 0..s.games.len() {
+        if i != d.slot {
+            let r = s.games[i].rect
+            xs.push(r.x); xs.push(r.right())
+            ys.push(r.y); ys.push(r.bottom())
+        }
+    }
+    let mx = (dx / k).to_i64()
+    let my = (dy / k).to_i64()
+    let f = d.from
+    match d.grip {
+        .Resize => {
+            let r = std.num.min(snap(f.right() + mx, xs, reach), b.right())
+            let e = std.num.min(snap(f.bottom() + my, ys, reach), b.bottom())
+            Rect { x: f.x, y: f.y, w: std.num.max(r - f.x, MIN_W), h: std.num.max(e - f.y, MIN_H) }
+        }
+        .Move => {
+            let x = snap(f.x + mx, xs, reach)
+            if x == f.x + mx { x = snap(x + f.w, xs, reach) - f.w }
+            let y = snap(f.y + my, ys, reach)
+            if y == f.y + my { y = snap(y + f.h, ys, reach) - f.h }
+            Rect {
+                x: std.num.max(std.num.min(x, b.right() - f.w), b.x)
+                y: std.num.max(std.num.min(y, b.bottom() - f.h), b.y)
+                w: f.w, h: f.h
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, msg: Msg) {
+    match msg {
+        .Tick => {}
+        .Apply(l) => {
+            let rects = s.layout(l)
+            for i in 0..std.num.min(rects.len(), s.games.len()) {
+                s.games[i].before_full = .None
+                place(mut s, i, rects[i])
+            }
+            remember(mut s)
+        }
+        .Swap => if s.games.len() == 2 { s.games.reverse() }
+        .ToggleTitles => {
+            s.hide_titles = !s.hide_titles
+            for g in s.games {
+                s.actions.push(.Title { id: g.id, show: !s.hide_titles })
+                if !g.minimized { s.actions.push(.Place { id: g.id, rect: g.rect }) }
+            }
+            s.actions.push(.Save)
+        }
+        .ToggleMonitor(i) => if i < s.monitors.len() {
+            let full = s.monitors[i].full
+            if s.extra.contains(full) { s.extra.retain({ r => r != full }) } else { s.extra.push(full) }
+            s.actions.push(.Save)
+        }
+        .Dragged { slot, grip, phase, dx, dy } => {
+            if slot >= s.games.len() { s.drag = .None; return }
+            match phase {
+                .Start => {
+                    let r = s.games[slot].rect
+                    s.drag = .Some(Drag { slot, grip, from: r, now: r })
+                }
+                .Cancel => s.drag = .None
+                .Move | .End => {
+                    let .Some(d) = s.drag else { return }
+                    let now = dragged_rect(s, d, dx, dy)
+                    if phase is .Move { s.drag = .Some(Drag { now, ..d }); return }
+                    s.drag = .None
+                    if now != d.from {
+                        s.games[slot].before_full = .None
+                        place(mut s, slot, now)
+                        remember(mut s)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Settings file ----
+
+fn rect_line(name: str, r: Rect) -> str { "$name ${r.x} ${r.y} ${r.w} ${r.h}\n" }
+
+pub fn State.settings(s: State) -> str {
+    let out = if s.hide_titles { "hide_titles\n" } else { "" }
+    for r in s.extra { out.push(rect_line("monitor", r)) }
+    for r in s.last { out.push(rect_line("window", r)) }
+    out
+}
+
+/// Reads saved settings, skipping any line it doesn't understand.
+pub fn State.load(text: str) -> State {
+    let s = State {}
+    for line in text.lines() {
+        let p = line.trim().split(" ")
+        if p[0] == "hide_titles" { s.hide_titles = true }
+        if p.len() == 5 {
+            let r = Rect {
+                x: std.num.parse_i64(p[1]) ?? 0, y: std.num.parse_i64(p[2]) ?? 0
+                w: std.num.parse_i64(p[3]) ?? 0, h: std.num.parse_i64(p[4]) ?? 0
+            }
+            if r.w > 0 && r.h > 0 {
+                if p[0] == "monitor" { s.extra.push(r) }
+                if p[0] == "window" && s.last.len() < 2 { s.last.push(r) }
+            }
+        }
+    }
+    s
+}

@@ -1,0 +1,126 @@
+namespace dualbox
+
+const BIG: Rect = Rect { x: 0, y: 0, w: 2560, h: 1440 }
+const SIDE: Rect = Rect { x: 2560, y: 0, w: 1920, h: 1080 }
+
+priv fn desk() -> State {
+    State {
+        monitors: [Monitor { full: SIDE, work: SIDE, primary: false }, Monitor { full: BIG, work: BIG, primary: true }]
+        games: [Game { id: 1, rect: Rect { x: 100, y: 100, w: 800, h: 600 } }, Game { id: 2, rect: Rect { x: 1200, y: 200, w: 800, h: 600 } }]
+    }
+}
+
+test "layouts fill the primary monitor by default" {
+    let s = desk()
+    assert s.active().len() == 1 && s.active()[0].full == BIG
+    let side = s.layout(.SideBySide)
+    assert side[0] == Rect { x: 0, y: 0, w: 1280, h: 1440 } && side[1] == Rect { x: 1280, y: 0, w: 1280, h: 1440 }
+    let stacked = s.layout(.Stacked)
+    assert stacked[1] == Rect { x: 0, y: 720, w: 2560, h: 720 }
+    let big = s.layout(.MainAndAlt)
+    assert big[0].w + big[1].w == 2560 && big[0].overlap(big[1]).w == 0
+    assert s.layout(.PerMonitor).is_empty()
+}
+
+test "a second monitor can be switched on and used" {
+    let s = desk()
+    on(mut s, .ToggleMonitor(0))
+    assert s.bounds() == Rect { x: 0, y: 0, w: 4480, h: 1440 }
+    on(mut s, .Apply(.PerMonitor))
+    assert s.games[0].rect == BIG && s.games[1].rect == SIDE
+    assert s.actions.len() == 4
+    on(mut s, .ToggleMonitor(0))
+    assert s.active().len() == 1
+}
+
+test "one running game still gets the Main place" {
+    let s = desk()
+    let _ = s.games.pop()?
+    on(mut s, .Apply(.SideBySide))
+    assert s.games[0].rect.w == 1280
+}
+
+test "dragging moves the window on release, snaps to edges and stays on screen" {
+    let s = desk()
+    let k = s.scale()
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .Start, dx: 0.0, dy: 0.0 })
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .Move, dx: -90.0 * k, dy: 100.0 * k })
+    assert s.shown(0).x == 0 && s.games[0].rect.x == 100 && s.actions.is_empty()
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .End, dx: -5000.0, dy: 5000.0 })
+    assert s.games[0].rect == Rect { x: 0, y: 840, w: 800, h: 600 }
+    assert s.drag.is_none() && s.last.len() == 2
+}
+
+test "dragging the corner resizes, with a smallest size" {
+    let s = desk()
+    let k = s.scale()
+    on(mut s, .Dragged { slot: 1, grip: .Resize, phase: .Start, dx: 0.0, dy: 0.0 })
+    on(mut s, .Dragged { slot: 1, grip: .Resize, phase: .End, dx: 200.0 * k, dy: 100.0 * k })
+    let r = s.games[1].rect
+    assert r.x == 1200 && r.w >= 998 && r.w <= 1002 && r.h >= 698 && r.h <= 702
+    on(mut s, .Dragged { slot: 1, grip: .Resize, phase: .Start, dx: 0.0, dy: 0.0 })
+    on(mut s, .Dragged { slot: 1, grip: .Resize, phase: .End, dx: -900.0, dy: -900.0 })
+    assert s.games[1].rect.w == MIN_W && s.games[1].rect.h == MIN_H
+}
+
+test "a cancelled drag changes nothing" {
+    let s = desk()
+    let before = s.games[0].rect
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .Start, dx: 0.0, dy: 0.0 })
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .Move, dx: 50.0, dy: 50.0 })
+    on(mut s, .Dragged { slot: 0, grip: .Move, phase: .Cancel, dx: 0.0, dy: 0.0 })
+    assert s.games[0].rect == before && s.actions.is_empty()
+}
+
+test "right-click makes the clicked window full screen and back" {
+    let s = desk()
+    let before = s.games[1].rect
+    let .Some(m) = s.on_map(before) else { assert false; return }
+    right_click(mut s, MAP_X + m.0 + 5.0, MAP_Y + m.1 + 5.0)
+    assert s.games[1].rect == BIG && s.games[0].rect.w == 800
+    right_click(mut s, MAP_X + m.0 + 5.0, MAP_Y + m.1 + 5.0)
+    assert s.games[1].rect == before
+    let n = s.actions.len()
+    right_click(mut s, 5.0, 5.0)
+    assert s.actions.len() == n
+}
+
+test "refreshing keeps Main and Alt in place and hides new title bars" {
+    let s = desk()
+    on(mut s, .Swap)
+    refresh_games(mut s, [Game { id: 1, rect: BIG }, Game { id: 2, rect: SIDE }])
+    assert s.games[0].id == 2 && s.games[1].id == 1
+    refresh_games(mut s, [Game { id: 1, rect: BIG }])
+    assert s.games.len() == 1
+    s.hide_titles = true
+    refresh_games(mut s, [Game { id: 9, rect: SIDE }, Game { id: 1, rect: BIG }])
+    assert s.games[1].id == 9 && s.actions.len() == 1
+}
+
+test "hiding titles restyles and refits both windows" {
+    let s = desk()
+    on(mut s, .ToggleTitles)
+    assert s.hide_titles && s.actions.len() == 5
+}
+
+test "settings survive a save and load" {
+    let s = desk()
+    s.hide_titles = true
+    on(mut s, .ToggleMonitor(0))
+    on(mut s, .Apply(.SideBySide))
+    let back = State.load(s.settings())
+    assert back.hide_titles && back.extra == s.extra && back.last == s.last
+    let bad = State.load("nonsense\nmonitor a b c d\n\nwindow 1 2")
+    assert bad.extra.is_empty() && bad.last.is_empty() && !bad.hide_titles
+}
+
+priv fn test_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { on(mut s, msg); move cmds }
+
+test "the window draws and its buttons work" {
+    let s = desk()
+    let w = ui.Scene.open<Msg>(128, 640.0, 540.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("layouts").child("side") }, draw, test_on)
+    assert s.games[1].rect.x == 1280
+}
