@@ -264,7 +264,7 @@ test "the settings page and the menu draw, and their buttons work" {
     let sh = ui.FakeShell {}
     let root = ui.key("root")
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Activate { id: root.child("main").child("tools").child("settings") }, draw, test_on)
+    w.input_with(mut s, .Activate { id: root.child("main").child("tools").child("settings").child("action") }, draw, test_on)
     assert s.settings_open
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Activate { id: root.child("settings").child("list").child("key0").child("set") }, draw, test_on)

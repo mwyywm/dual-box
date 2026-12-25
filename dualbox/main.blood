@@ -137,7 +137,7 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
         button(mut v, "identify", "Identify", !s.games.is_empty(), .Identify)
         button(mut v, "swap", "Swap places", s.games.len() == 2, .Swap)
         v.space()
-        button(mut v, "settings", "Settings", true, .ShowSettings(true))
+        ui.kit.icon_button(mut v, "settings", "Settings", "gearshape", .Md, .Secondary, .Dark, .ShowSettings(true))
     }
 }
 
