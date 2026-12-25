@@ -2,6 +2,8 @@
 
 A small Windows app that arranges two World of Warcraft windows for manual dualboxing.
 
+<img src="screenshot.png" alt="The Dual Box window: a map with a large Main window and a small Alt on top, with layout buttons below" width="480">
+
 It only manages windows and sound. It never sends keys or clicks to the game, never copies your
 input to both clients, and never reads the game's memory. You play and log in to each account
 yourself.
