@@ -46,9 +46,9 @@ You need 64-bit Windows, [Blood](https://github.com/anomalyco/blood), LLVM, and 
 Build Tools with the Windows SDK.
 
 ```
-cd dualbox
 blood test
 blood build -o dualbox.exe
 ```
 
-Close Dual Box before you build, because Windows can't replace a program that is running.
+Before you build, close Dual Box and any WoW client you launched from it. Until then Windows won't let
+you replace `dualbox.exe`.
