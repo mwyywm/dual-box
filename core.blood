@@ -890,7 +890,7 @@ pub fn State.load(text: str) -> State {
                 s.hover_before = .Some(Hover { on: p[1] == "1", raise: p[2] == "1", ms })
             }
         }
-        if line.starts_with("game ") { s.game_path = line.replace("game ", "").trim() }
+        if line.starts_with("game ") { s.game_path = line["game ".len()..].trim() }
         if p[0] == "mute_alt" { s.mute_alt = true; s.sound = true }
         if p[0] == "volume" && p.len() == 3 {
             for i in 0..2u64 { s.volume[i] = std.num.clamp(std.num.parse_i64(p[i + 1]) ?? 100, 0, 100) }

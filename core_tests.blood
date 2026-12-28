@@ -570,4 +570,7 @@ test "the title bar's buttons minimise and close" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Activate { id: bar.child("close").child("action") }, draw, test_on)
     assert s.actions.len() == 2 && s.actions[1] is .Close
+}test "the path to WoW is kept whole when a folder name contains \"game \"" {
+    let s = State { game_path: "D:\\My game files\\game one\\Wow.exe" }
+    assert State.load(s.settings()).game_path == s.game_path
 }
