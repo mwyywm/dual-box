@@ -47,6 +47,8 @@ pub struct Game {
     pub titled: bool = true
     pub minimized: bool = false
     pub top: bool = false
+    /// Not responding, as while loading; moving it now would fail.
+    pub busy: bool = false
     pub before_full: Option<Rect> = .None
 }
 
@@ -184,6 +186,8 @@ pub struct State {
     pub drag: Option<Drag> = .None
     pub found: u64 = 0
     pub blocked: bool = false
+    /// A change was skipped because the game wasn't responding.
+    pub not_ready: bool = false
     pub unsaved: bool = false
     pub ticks: u64 = 0
     pub actions: Vec<Action> = []
@@ -348,6 +352,7 @@ pub fn first_run(mut s: State) {
 /// Moves both windows to their last used places, unless those are mostly off screen. Until there
 /// are any, that is picture in picture.
 fn arrange(mut s: State) {
+    for g in s.games { if g.busy { s.arrange_wait = ARRANGE_WAIT; return } }
     s.arrange_tries -= 1
     if s.last.is_empty() && s.games.len() == 2 {
         s.last = s.layout(.PictureInPicture)
@@ -404,6 +409,12 @@ pub fn refresh_games(mut s: State, seen: Vec<Game>) {
         apply_top(mut s)
         if s.sound { s.actions.push(.Sound) }
     }
+}
+
+/// Notes why Windows didn't carry out a change to a game window.
+pub fn refused(mut s: State, id: i64) {
+    for g in s.games { if g.id == id && g.busy { s.not_ready = true; return } }
+    s.blocked = true
 }
 
 /// The edge in `edges` closest to `at`, if it's within `reach`.

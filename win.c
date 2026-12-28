@@ -13,7 +13,7 @@
 
 #define MAX_FOUND 8
 #define MONITOR_FIELDS 9
-#define WINDOW_FIELDS 8
+#define WINDOW_FIELDS 9
 
 static HWND g_found[MAX_FOUND];
 static int g_found_count;
@@ -75,6 +75,7 @@ static BOOL CALLBACK add_window(HWND h, LPARAM lp) {
     o[5] = (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
     o[6] = IsIconic(h) != 0;
     o[7] = (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    o[8] = IsHungAppWindow(h) != 0;
     l->order[l->count] = at;
     g_found[l->count++] = h;
     return TRUE;

@@ -48,6 +48,7 @@ fn phase_of(k: ui.DragKind) -> Phase {
 
 fn status(s: State) -> str {
     if s.blocked { return "Windows blocked the change. If WoW runs as administrator, run this tool that way too." }
+    if s.not_ready { return "WoW isn't responding yet. Try again in a moment." }
     if s.launch_failed { return "WoW could not be started. Check the program under Settings." }
     if s.launch_wait > 0 && s.games.len() < 2 { return "Starting WoW..." }
     if s.unsaved { return "Your settings could not be saved." }
@@ -186,7 +187,7 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         v.space()
         button(mut v, "back", "Back", true, .ShowSettings(false))
     }
-    if s.blocked || s.unsaved { v.text("problem", status(s), ui.StyleId.none()) }
+    if s.blocked || s.not_ready || s.unsaved { v.text("problem", status(s), ui.StyleId.none()) }
     v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         ui.kit.section_heading(mut v, "h1", "Keys", .Dark)
         for i in 0..3u64 { key_row(s, i, mut v) }
@@ -360,14 +361,14 @@ fn read_monitors() -> Vec<Monitor> needs { Win } {
 }
 
 fn read_games(exe: str) -> Vec<Game> needs { Win } {
-    let b: [i64; 64] = [0; 64]
+    let b: [i64; 72] = [0; 72]
     let n = Win.windows(exe, mut b).to_u64()
     let out: Vec<Game> = []
     for i in 0..n {
-        let o = i * 8
+        let o = i * 9
         out.push(Game {
             id: b[o], rect: Rect { x: b[o + 1], y: b[o + 2], w: b[o + 3], h: b[o + 4] }
-            titled: b[o + 5] != 0, minimized: b[o + 6] != 0, top: b[o + 7] != 0
+            titled: b[o + 5] != 0, minimized: b[o + 6] != 0, top: b[o + 7] != 0, busy: b[o + 8] != 0
         })
     }
     out
@@ -460,12 +461,12 @@ fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
     if msg is .ShowSettings(_) { read_hover(mut s); read_volumes(mut s) }
     on(mut s, msg)
     let todo = std.mem.take(mut s.actions)
-    for a in todo { if !(a is .Sound) { s.blocked = false; s.unsaved = false } }
+    for a in todo { if !(a is .Sound) { s.blocked = false; s.not_ready = false; s.unsaved = false } }
     for a in todo {
         match a {
-            .Place { id, rect } => if Win.place(id, rect.x, rect.y, rect.w, rect.h) == 0 { s.blocked = true }
-            .Title { id, show } => if Win.set_title(id, if show { 1 } else { 0 }) == 0 { s.blocked = true }
-            .Top { id, on } => if Win.set_top(id, if on { 1 } else { 0 }) == 0 { s.blocked = true }
+            .Place { id, rect } => if Win.place(id, rect.x, rect.y, rect.w, rect.h) == 0 { refused(mut s, id) }
+            .Title { id, show } => if Win.set_title(id, if show { 1 } else { 0 }) == 0 { refused(mut s, id) }
+            .Top { id, on } => if Win.set_top(id, if on { 1 } else { 0 }) == 0 { refused(mut s, id) }
             .Hover => set_hover(mut s)
             .CaptureKey => Win.capture_key()
             .SetKeys => for i in 0..3u64 { set_key(mut s, i) }

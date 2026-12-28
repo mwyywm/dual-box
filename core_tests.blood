@@ -591,3 +591,14 @@ test "places on a monitor that is gone are not used" {
     on(mut s, .Apply(.Saved(1)))
     assert s.games[1].rect == BIG && s.last == [BIG, BIG]
 }
+test "arranging waits for a game that isn't responding" {
+    let s = State { monitors: desk().monitors, last: [BIG, SIDE] }
+    let small = Rect { x: 50, y: 50, w: 800, h: 600 }
+    refresh_games(mut s, [Game { id: 1, rect: small }])
+    refresh_games(mut s, [Game { id: 1, rect: small }, Game { id: 2, rect: small, busy: true }])
+    wait(mut s, ARRANGE_WAIT * 10)
+    assert s.actions.is_empty()
+    refresh_games(mut s, [Game { id: 1, rect: small }, Game { id: 2, rect: small }])
+    wait(mut s, ARRANGE_WAIT)
+    assert s.games[0].rect == BIG && s.games[1].rect == SIDE
+}
