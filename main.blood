@@ -9,7 +9,7 @@ pub extern service Win {
     fn set_title(id: i64, show: i32) -> i32 = "dualbox_set_title"
     fn set_top(id: i64, on: i32) -> i32 = "dualbox_set_top"
     fn volume(id: i64) -> i64 = "dualbox_volume"
-    fn set_volume(id: i64, percent: i64, mute: i32) = "dualbox_set_volume"
+    fn set_volume(id: i64, percent: i64, mute: i32, again: i32) -> i32 = "dualbox_set_volume"
     fn launch(path: [u8]) -> i32 = "dualbox_launch"
     fn find_game(mut out: [u8]) -> i32 = "dualbox_find_game"
     fn choose_game(mut out: [u8]) -> i32 = "dualbox_choose_game"
@@ -406,10 +406,12 @@ fn read_volumes(mut s: State) needs { Win } {
     }
 }
 
-fn set_volumes(s: State) needs { Win } {
-    for i in 0..s.games.len() {
-        Win.set_volume(s.games[i].id, s.volume[i], if i == 1 && s.mute_alt { 1 } else { 0 })
-    }
+/// Windows remembers the volume last set on either client and starts WoW with it next time, even
+/// without dual-box. So Main is set last, or WoW could start muted.
+fn set_volumes(s: State, mute_alt: bool) needs { Win } {
+    let changed: i32 = 0
+    if s.games.len() == 2 { changed = Win.set_volume(s.games[1].id, s.volume[1], if mute_alt { 1 } else { 0 }, 0) }
+    if !s.games.is_empty() { let _ = Win.set_volume(s.games[0].id, s.volume[0], 0, changed) }
 }
 
 fn set_key(mut s: State, i: u64) needs { Win } {
@@ -465,7 +467,7 @@ fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
             .Hover => set_hover(mut s)
             .CaptureKey => Win.capture_key()
             .SetKeys => for i in 0..3u64 { set_key(mut s, i) }
-            .Sound => set_volumes(s)
+            .Sound => set_volumes(s, s.mute_alt)
             .Launch => if Win.launch(s.game_path) == 0 { s.launch_failed = true; s.launch_left = 0; s.launch_wait = 0 }
             .ChooseGame => {
                 let b: [u8; 2048] = [0; 2048]
@@ -518,6 +520,7 @@ pub fn main() -> u8 {
             move cmds
         }
         restore_hover(mut s, dir)
+        if s.sound && s.mute_alt { set_volumes(s, false) }
         0
     }
 }

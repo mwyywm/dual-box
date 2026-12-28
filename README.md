@@ -55,6 +55,7 @@ are off until you switch them on there too.
 
 - Keys you type with need Ctrl or Alt, such as Ctrl+Shift+3. If a key still can't be set, dual-box or
   another program is already using it.
+- If only Main plays sound, Alt is unmuted when you close dual-box.
 - Settings are saved in `%APPDATA%\dualbox.txt` and `%APPDATA%\dualbox-layouts.txt`.
 
 ## Build it yourself

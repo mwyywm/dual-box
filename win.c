@@ -238,7 +238,7 @@ static const GUID k_manager2 = {0x77AA99A0, 0x1BD6, 0x484F, {0x8B, 0xC7, 0x2C, 0
 static const GUID k_control2 = {0xBFB7FF88, 0x7239, 0x4FC9, {0x8F, 0xA2, 0x07, 0xC9, 0x50, 0xBE, 0x9C, 0x6D}};
 static const GUID k_volume = {0x87CE5498, 0x68D6, 0x44E5, {0x92, 0x15, 0x6D, 0xA4, 0x7E, 0xF8, 0x83, 0xD8}};
 
-typedef struct { DWORD pid; bool write; float level; BOOL mute; int found; } Sound;
+typedef struct { DWORD pid; bool write, again; float level; BOOL mute; int found, changed; } Sound;
 
 static void visit_session(IAudioSessionControl *c, Sound *s) {
     IAudioSessionControl2 *c2 = NULL;
@@ -253,8 +253,10 @@ static void visit_session(IAudioSessionControl *c, Sound *s) {
         ISimpleAudioVolume_GetMute(v, &mute);
         if (s->write) {
             float diff = level - s->level;
-            if (diff > 0.004f || diff < -0.004f) ISimpleAudioVolume_SetMasterVolume(v, s->level, NULL);
-            if (!mute != !s->mute) ISimpleAudioVolume_SetMute(v, s->mute, NULL);
+            bool level_differs = diff > 0.004f || diff < -0.004f, mute_differs = !mute != !s->mute;
+            if (level_differs || s->again) ISimpleAudioVolume_SetMasterVolume(v, s->level, NULL);
+            if (mute_differs) ISimpleAudioVolume_SetMute(v, s->mute, NULL);
+            s->changed += level_differs || mute_differs;
         } else {
             s->level = level;
         }
@@ -317,9 +319,11 @@ int64_t dualbox_volume(int64_t id) {
     return s.found ? (int64_t)(s.level * 100.0f + 0.5f) : -1;
 }
 
-void dualbox_set_volume(int64_t id, int64_t percent, int32_t mute) {
-    Sound s = { .pid = pid_of(id), .write = true, .level = (float)percent / 100.0f, .mute = mute != 0 };
+// Returns 1 if it changed anything. `again` sets the volume even if it is right already.
+int32_t dualbox_set_volume(int64_t id, int64_t percent, int32_t mute, int32_t again) {
+    Sound s = { .pid = pid_of(id), .write = true, .again = again != 0, .level = (float)percent / 100.0f, .mute = mute != 0 };
     if (s.pid && percent >= 0 && percent <= 100) visit_sounds(&s);
+    return s.changed != 0;
 }
 
 // ---- Hover to focus: the Windows-wide "activate a window by hovering over it" option ----
