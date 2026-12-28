@@ -9,6 +9,7 @@ pub extern service Win {
     fn set_title(id: i64, show: i32) -> i32 = "dualbox_set_title"
     fn set_top(id: i64, on: i32) -> i32 = "dualbox_set_top"
     fn volume(id: i64) -> i64 = "dualbox_volume"
+    fn only_one() -> i32 = "dualbox_only_one"
     fn set_volume(id: i64, percent: i64, mute: i32, again: i32) -> i32 = "dualbox_set_volume"
     fn launch(path: [u8]) -> i32 = "dualbox_launch"
     fn find_game(mut out: [u8]) -> i32 = "dualbox_find_game"
@@ -490,6 +491,7 @@ fn step(mut s: State, msg: Msg, exe: str, dir: str) needs { Win, std.sys.Fs } {
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, Win, std.sys.Host } {
+        if Win.only_one() == 0 { return 0 }
         // DUALBOX_EXE points the tool at another program, for testing without the game.
         let exe = std.sys.Env.var("DUALBOX_EXE") ?? "Wow.exe"
         // DUALBOX_DIR does the same for the settings folder.

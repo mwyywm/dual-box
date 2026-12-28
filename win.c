@@ -546,6 +546,18 @@ static HWND self(void) {
     return g_self;
 }
 
+// Returns 1 in the first dual-box. A later one brings the first one's window forward and gets 0.
+int32_t dualbox_only_one(void) {
+    HANDLE mine = CreateMutexW(NULL, FALSE, L"Local\\dual-box"); // held until dual-box closes
+    if (mine && GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    HWND first = FindWindowW(L"BloodUiWindowClass", L"dual-box");
+    if (first) {
+        if (IsIconic(first)) ShowWindowAsync(first, SW_RESTORE);
+        SetForegroundWindow(first);
+    }
+    return 0;
+}
+
 // ---- Starting the game ----
 // Starts the program the way Explorer would. Logging in is always left to the player.
 
