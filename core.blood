@@ -268,6 +268,22 @@ pub fn State.shown(s: State, slot: u64) -> Rect {
     s.games[slot].rect
 }
 
+/// Whether every rectangle is at least half on the connected monitors.
+fn State.on_screen(s: State, rects: Vec<Rect>) -> bool {
+    for r in rects {
+        let seen: i64 = 0
+        for m in s.monitors { let o = r.overlap(m.full); seen += o.w * o.h }
+        if seen * 2 < r.w * r.h { return false }
+    }
+    true
+}
+
+/// Whether a layout has places to use now. "Last used" and saved ones can be on a monitor that is gone.
+pub fn State.can_apply(s: State, l: Layout) -> bool {
+    let rects = s.layout(l)
+    !s.games.is_empty() && !rects.is_empty() && s.on_screen(rects)
+}
+
 /// Main and Alt rectangles for a layout.
 pub fn State.layout(s: State, l: Layout) -> Vec<Rect> {
     let on = s.active()
@@ -337,12 +353,7 @@ fn arrange(mut s: State) {
         s.last = s.layout(.PictureInPicture)
         s.actions.push(.Save)
     }
-    if s.games.len() != 2 || s.last.len() != 2 { s.arrange_tries = 0; return }
-    for r in s.last {
-        let seen: i64 = 0
-        for m in s.monitors { let o = r.overlap(m.full); seen += o.w * o.h }
-        if seen * 2 < r.w * r.h { s.arrange_tries = 0; return }
-    }
+    if s.games.len() != 2 || s.last.len() != 2 || !s.on_screen(s.last) { s.arrange_tries = 0; return }
     let moved = false
     for i in 0..2u64 {
         if s.games[i].rect != s.last[i] && !s.games[i].minimized {
@@ -601,10 +612,10 @@ pub fn State.tray_items(s: State) -> Vec<TrayItem> {
     out.push(TrayItem { label: "", msg: .None, enabled: false, checked: false })
     out.push(TrayItem { label: "Picture in picture", msg: .Some(.Apply(.PictureInPicture)), enabled: any, checked: false })
     out.push(TrayItem { label: "Side by side", msg: .Some(.Apply(.SideBySide)), enabled: any, checked: false })
-    out.push(TrayItem { label: "One per monitor", msg: .Some(.Apply(.PerMonitor)), enabled: any && s.active().len() > 1, checked: false })
-    out.push(TrayItem { label: "Last used", msg: .Some(.Apply(.LastUsed)), enabled: any && !s.last.is_empty(), checked: false })
+    out.push(TrayItem { label: "One per monitor", msg: .Some(.Apply(.PerMonitor)), enabled: s.can_apply(.PerMonitor), checked: false })
+    out.push(TrayItem { label: "Last used", msg: .Some(.Apply(.LastUsed)), enabled: s.can_apply(.LastUsed), checked: false })
     for i in 0..s.saved.len() {
-        out.push(TrayItem { label: s.saved[i].name.clone(), msg: .Some(.Apply(.Saved(i))), enabled: any, checked: false })
+        out.push(TrayItem { label: s.saved[i].name.clone(), msg: .Some(.Apply(.Saved(i))), enabled: s.can_apply(.Saved(i)), checked: false })
     }
     out
 }
@@ -734,7 +745,7 @@ pub fn on(mut s: State, msg: Msg) {
                 if s.save_wait == 0 { s.actions.push(.Save) }
             }
         }
-        .Apply(l) => {
+        .Apply(l) => if s.can_apply(l) {
             let rects = s.layout(l)
             for i in 0..std.num.min(rects.len(), s.games.len()) {
                 s.games[i].before_full = .None

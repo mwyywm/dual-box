@@ -574,3 +574,20 @@ test "the title bar's buttons minimise and close" {
     let s = State { game_path: "D:\\My game files\\game one\\Wow.exe" }
     assert State.load(s.settings()).game_path == s.game_path
 }
+test "places on a monitor that is gone are not used" {
+    let s = desk()
+    s.last = [BIG, SIDE]
+    s.saved = [SavedLayout { name: "Both", main: BIG, alt: SIDE }, SavedLayout { name: "One", main: BIG, alt: BIG }]
+    // The second monitor is connected, though dual-box isn't set to use it.
+    on(mut s, .Apply(.Saved(0)))
+    assert s.games[1].rect == SIDE
+    let _ = s.monitors.remove(0)?
+    s.games[1].rect = BIG
+    s.actions.clear()
+    on(mut s, .Apply(.Saved(0)))
+    on(mut s, .Apply(.LastUsed))
+    assert s.actions.is_empty() && s.games[1].rect == BIG && s.last == [BIG, SIDE]
+    assert s.tray_text().contains("xLast used\nxBoth\noOne\n")
+    on(mut s, .Apply(.Saved(1)))
+    assert s.games[1].rect == BIG && s.last == [BIG, BIG]
+}

@@ -116,8 +116,8 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     v.row("layouts", ui.Box { gap: 8.0 }) { mut v =>
         button(mut v, "pip", "Picture in picture", any, .Apply(.PictureInPicture))
         button(mut v, "side", "Side by side", any, .Apply(.SideBySide))
-        button(mut v, "each", "One per monitor", any && s.active().len() > 1, .Apply(.PerMonitor))
-        button(mut v, "last", "Last used", any && !s.last.is_empty(), .Apply(.LastUsed))
+        button(mut v, "each", "One per monitor", s.can_apply(.PerMonitor), .Apply(.PerMonitor))
+        button(mut v, "last", "Last used", s.can_apply(.LastUsed), .Apply(.LastUsed))
     }
     ui.kit.switch(mut v, "titles", "Hide title bars", s.hide_titles, .ToggleTitles, .Dark)
     v.row("save", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -130,11 +130,12 @@ fn draw_main(s: State, mut v: ui.View<Msg>) {
     v.scroll("saved", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
         if s.saved.is_empty() { v.text("none", "No saved layouts yet. Type a name above to save this one.", muted) }
         for i in 0..s.saved.len() {
-            v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-                button(mut v, "apply", s.saved[i].name, any, .Apply(.Saved(i)))
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, "apply", s.saved[i].name, s.can_apply(.Saved(i)), .Apply(.Saved(i)))
                 let sure = s.deleting == .Some(i)
                 let kind: ui.kit.ButtonKind = if sure { .Primary } else { .Secondary }
                 ui.kit.button(mut v, "delete", if sure { "Click again to delete" } else { "Delete" }, ui.kit.ButtonStyle { kind }, .Dark, .DeleteLayout(i))
+                if any && !s.can_apply(.Saved(i)) { v.text("gone", "Its monitor isn't connected", muted) }
             }
         }
     }
